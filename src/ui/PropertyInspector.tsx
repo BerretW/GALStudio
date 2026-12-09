@@ -1,7 +1,12 @@
 import { compileCuplProject } from '../core/cupl/compiler';
 import { getIc74xxProfile, IC_74XX_PROFILES } from '../core/devices/ic74xx';
 import { getDeviceProfile } from '../core/devices/profiles';
-import { clampWidth, getHexCoarseStep, stepHexValue } from '../core/sim/components';
+import {
+  clampWidth,
+  getHexCoarseStep,
+  getLedBarConfig,
+  stepHexValue,
+} from '../core/sim/components';
 import type {
   BusDefinition,
   CompilationOutput,
@@ -493,6 +498,128 @@ export function PropertyInspector({
               </label>
             </div>
           )}
+
+          {selectedComponent.type === 'led_bar' && (() => {
+            const cfg = getLedBarConfig(selectedComponent.props);
+            const storedLabels = Array.isArray(selectedComponent.props.labels)
+              ? [...(selectedComponent.props.labels as string[])]
+              : [...cfg.labels];
+            const setCount = (nextRaw: number) => {
+              const nextCount = clampWidth(nextRaw, 1, 16);
+              const nextLabels = Array.from(
+                { length: Math.max(nextCount, storedLabels.length) },
+                (_, i) => storedLabels[i] ?? `L${i}`
+              );
+              onUpdateComponent(selectedComponent.id, {
+                props: {
+                  ...selectedComponent.props,
+                  count: nextCount,
+                  labels: nextLabels,
+                },
+              });
+            };
+            const setLedLabel = (idx: number, value: string) => {
+              const nextLabels = Array.from(
+                { length: Math.max(cfg.count, storedLabels.length) },
+                (_, i) => (i === idx ? value : storedLabels[i] ?? `L${i}`)
+              );
+              updateProp('labels', nextLabels);
+            };
+            return (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <span className="text-slate-400">Počet LED (1–16)</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCount(cfg.count - 1)}
+                      disabled={cfg.count <= 1}
+                      className="px-2.5 py-1 rounded bg-[#1e293b] hover:bg-[#334155] disabled:opacity-40 text-slate-200 font-mono"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={cfg.count}
+                      onChange={(e) => setCount(Number(e.target.value))}
+                      className="flex-1 min-w-0 text-center bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCount(cfg.count + 1)}
+                      disabled={cfg.count >= 16}
+                      className="px-2.5 py-1 rounded bg-[#1e293b] hover:bg-[#334155] disabled:opacity-40 text-slate-200 font-mono"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-slate-400">Aktivní úroveň</span>
+                    <select
+                      value={cfg.activeLevel}
+                      onChange={(e) => updateProp('activeLevel', e.target.value)}
+                      className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                    >
+                      <option value="1">1 (Active High)</option>
+                      <option value="0">0 (Active Low)</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-slate-400">Barva</span>
+                    <select
+                      value={cfg.color}
+                      onChange={(e) => updateProp('color', e.target.value)}
+                      className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                    >
+                      <option value="green">Zelená</option>
+                      <option value="cyan">Modrá/Cyan</option>
+                      <option value="amber">Oranžová</option>
+                      <option value="red">Červená</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Názvy jednotlivých LED</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateProp(
+                          'labels',
+                          Array.from({ length: cfg.count }, (_, i) => `L${i}`)
+                        )
+                      }
+                      className="text-[10px] text-slate-500 hover:text-slate-300"
+                    >
+                      Výchozí L0..
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
+                    {Array.from({ length: cfg.count }, (_, i) => (
+                      <div key={i} className="flex items-center gap-1.5">
+                        <span className="w-8 shrink-0 text-[10px] font-mono text-slate-500">
+                          IN{i}
+                        </span>
+                        <input
+                          type="text"
+                          value={storedLabels[i] ?? `L${i}`}
+                          onChange={(e) => setLedLabel(i, e.target.value)}
+                          placeholder={`L${i}`}
+                          className="flex-1 min-w-0 bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-0.5 text-slate-200 font-mono text-[11px]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       ) : selectedWire ? (
         <div className="p-3 space-y-3 border-b border-[#1e293b]">

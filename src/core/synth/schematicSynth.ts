@@ -374,7 +374,9 @@ export function synthesizeSubgraphToGal(params: {
             const inputPins =
               rule.kind === 'gate'
                 ? rule.inputs
-                : [rule.enablePin, ...rule.pairs.flatMap(([a, b]) => [a, b])];
+                : rule.kind === 'decoder'
+                  ? [...rule.enables.map((e) => e.pin), ...rule.selectPins]
+                  : [rule.enablePin, ...rule.pairs.flatMap(([a, b]) => [a, b])];
             isUsedStandaloneOutput = inputPins.some((ip) => {
               const inet = endpointToNet.get(`${comp.id}:${ip}`);
               return Boolean(inet && inet.endpoints.length > 1);
@@ -602,6 +604,21 @@ export function synthesizeSubgraphToGal(params: {
         } else {
           res = exprOpCombine(rule.op, inputExprs);
         }
+      } else if (rule.kind === 'decoder') {
+        const terms: string[] = [];
+        for (const en of rule.enables) {
+          const enExpr = buildInputExpr(compId, String(en.pin), nextVisit);
+          if (!enExpr) return null;
+          terms.push(en.activeHigh ? enExpr : enExpr.includes(' ') ? `!(${enExpr})` : `!${enExpr}`);
+        }
+        for (let bit = 0; bit < rule.selectPins.length; bit++) {
+          const selExpr = buildInputExpr(compId, String(rule.selectPins[bit]), nextVisit);
+          if (!selExpr) return null;
+          const expectHigh = ((rule.matchCode >> bit) & 1) === 1;
+          terms.push(expectHigh ? selExpr : selExpr.includes(' ') ? `!(${selExpr})` : `!${selExpr}`);
+        }
+        const activeExpr = terms.join(' & ');
+        res = rule.activeLowOutput ? `!(${activeExpr})` : activeExpr;
       } else {
         // 74HCT688 eq_comparator: /P=Q is HIGH when /G is HIGH OR any pair differs (Pi $ Qi)
         const enExpr = buildInputExpr(compId, String(rule.enablePin), nextVisit);

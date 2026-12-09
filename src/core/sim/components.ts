@@ -109,6 +109,17 @@ export function getComponentPins(
     case 'logic_probe':
       return [{ id: 'IN', label: 'IN', direction: 'input', side: 'left', index: 0 }];
 
+    case 'led_bar': {
+      const cfg = getLedBarConfig(comp.props);
+      return cfg.labels.map((lbl, i) => ({
+        id: `IN${i}`,
+        label: lbl,
+        direction: 'input' as const,
+        side: 'left' as const,
+        index: i,
+      }));
+    }
+
     case 'hex_generator': {
       const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
       const pins: ComponentPinDef[] = [];
@@ -167,6 +178,27 @@ export function getComponentPins(
 export function clampWidth(n: number, min: number, max: number): number {
   if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function getLedBarConfig(props: Record<string, unknown>): {
+  count: number;
+  activeLevel: '0' | '1';
+  color: 'green' | 'cyan' | 'amber' | 'red';
+  labels: string[];
+} {
+  const count = clampWidth(Number(props.count ?? 8), 1, 16);
+  const activeLevel = props.activeLevel === '0' ? '0' : '1';
+  const rawColor = String(props.color ?? 'green');
+  const color =
+    rawColor === 'red' || rawColor === 'amber' || rawColor === 'cyan' || rawColor === 'green'
+      ? rawColor
+      : 'green';
+  const rawLabels = Array.isArray(props.labels) ? props.labels : [];
+  const labels = Array.from({ length: count }, (_, i) => {
+    const val = typeof rawLabels[i] === 'string' ? rawLabels[i].trim() : '';
+    return val || `L${i}`;
+  });
+  return { count, activeLevel, color, labels };
 }
 
 export function getHexCoarseStep(width: number): number {

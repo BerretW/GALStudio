@@ -290,15 +290,21 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
 
   // Strip STX / ETX if present and verify transmission checksum if present
   let body = rawText;
+  let txChecksum = 0;
   const stxIdx = rawText.indexOf('\x02');
   const etxIdx = rawText.indexOf('\x03');
   if (stxIdx !== -1 && etxIdx !== -1 && etxIdx > stxIdx) {
     body = rawText.slice(stxIdx + 1, etxIdx);
+    const stxToEtx = rawText.slice(stxIdx, etxIdx + 1);
     const txHex = rawText.slice(etxIdx + 1).trim().slice(0, 4);
+    const actualTx = computeTransmissionChecksum(stxToEtx);
+    txChecksum = actualTx;
     if (/^[0-9A-Fa-f]{4}$/.test(txHex)) {
       const expectedTx = parseInt(txHex, 16);
-      const actualTx = computeTransmissionChecksum(rawText.slice(stxIdx, etxIdx + 1));
-      if (expectedTx !== actualTx) {
+      const matchesAfterCrlf =
+        !stxToEtx.includes('\r') &&
+        expectedTx === computeTransmissionChecksum(stxToEtx.replace(/\n/g, '\r\n'));
+      if (expectedTx !== actualTx && !matchesAfterCrlf) {
         diagnostics.push({
           severity: 'warning',
           stage: 'jedec',
@@ -321,11 +327,25 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
   const notes: string[] = [];
   const fuseWrites: Array<{ addr: number; bits: string }> = [];
 
-  for (const rec of records) {
+  for (let rIdx = 0; rIdx < records.length; rIdx++) {
+    const rec = records[rIdx];
+    const upperRec = rec.toUpperCase();
+    // WinCUPL JEDEC files place a free-form header preamble before the first '*' (e.g. "CUPL(WM) ...\nDevice p22v10 ...")
+    if (
+      rIdx === 0 &&
+      !/^(NOTE\b|N\s|QP\d|QF\d|F[01]$|G[01]$|L\d|C[0-9A-F]{4}$|V\b)/i.test(rec)
+    ) {
+      for (const line of rec.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed) notes.push(trimmed);
+      }
+      continue;
+    }
+
     const code = rec[0].toUpperCase();
     const rest = rec.slice(1).trim();
 
-    if (rec.toUpperCase().startsWith('NOTE')) {
+    if (upperRec.startsWith('NOTE')) {
       notes.push(rec.slice(4).trim());
       continue;
     }
@@ -333,11 +353,11 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
       notes.push(rest);
       continue;
     }
-    if (rec.toUpperCase().startsWith('QP')) {
+    if (upperRec.startsWith('QP')) {
       pinCount = parseInt(rec.slice(2).trim(), 10);
       continue;
     }
-    if (rec.toUpperCase().startsWith('QF')) {
+    if (upperRec.startsWith('QF')) {
       totalFuses = parseInt(rec.slice(2).trim(), 10);
       continue;
     }
@@ -386,16 +406,18 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
   }
 
   // Infer deviceId from fuse count & pin count
+  // GAL16V8: 2194 fuses, 20 pins
+  // GAL22V10: 5892 fuses (with 64-bit UES) or 5828 fuses (without UES, e.g. WinCUPL p22v10), 24 pins
   let inferredDevice: DeviceId | null = null;
   if (totalFuses === 2194 && (pinCount === 0 || pinCount === 20)) {
     inferredDevice = 'GAL16V8D';
-  } else if (totalFuses === 5892 && (pinCount === 0 || pinCount === 24)) {
+  } else if ((totalFuses === 5892 || totalFuses === 5828) && (pinCount === 0 || pinCount === 24)) {
     inferredDevice = 'GAL22V10D';
   } else {
     diagnostics.push({
       severity: 'error',
       stage: 'jedec',
-      message: `Nepodporovaná geometrie JEDEC (QF=${totalFuses}, QP=${pinCount}). Podporováno je pouze GAL16V8 (QF2194, QP20) a GAL22V10 (QF5892, QP24).`,
+      message: `Nepodporovaná geometrie JEDEC (QF=${totalFuses}, QP=${pinCount}). Podporováno je pouze GAL16V8 (QF2194, QP20) a GAL22V10 (QF5892 nebo QF5828, QP24).`,
     });
     return { diagnostics };
   }
@@ -410,17 +432,17 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
   }
 
   const profile = getDeviceProfile(inferredDevice);
-  const fuses = new Uint8Array(profile.totalFuses);
+  const fuses = new Uint8Array(totalFuses);
   fuses.fill(defaultFuseState);
 
   for (const w of fuseWrites) {
     for (let i = 0; i < w.bits.length; i++) {
       const idx = w.addr + i;
-      if (idx >= profile.totalFuses) {
+      if (idx >= totalFuses) {
         diagnostics.push({
           severity: 'error',
           stage: 'jedec',
-          message: `Adresa pojistky L${w.addr} + ${i} překračuje rozsah ${profile.totalFuses}.`,
+          message: `Adresa pojistky L${w.addr} + ${i} překračuje rozsah ${totalFuses}.`,
         });
         break;
       }
@@ -444,12 +466,12 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
   return {
     jedec: {
       deviceId: inferredDevice,
-      totalFuses: profile.totalFuses,
+      totalFuses,
       pinCount: profile.pinCount,
       defaultFuseState,
       fuses,
       fuseChecksum: computedChecksum,
-      transmissionChecksum: 0,
+      transmissionChecksum: txChecksum,
       notes,
       rawText,
       verificationStatus: profile.verificationStatus,

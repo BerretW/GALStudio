@@ -6,6 +6,7 @@ import {
   getComponentPins,
   getEffectiveGalConfig,
   getHexCoarseStep,
+  getLedBarConfig,
   stepHexValue,
 } from '../core/sim/components';
 import { isSynthesizableComponent } from '../core/synth/schematicSynth';
@@ -43,6 +44,7 @@ interface VirtualLabProps {
   onAddWire: (from: { componentId: string; pinId: string }, to: { componentId: string; pinId: string }) => void;
   onDeleteWire: (wireId: string) => void;
   onDeleteComponent: (compId: string) => void;
+  onDeleteComponents?: (compIds: string[]) => void;
   onToggleSwitch: (compId: string, val: LogicValue) => void;
   onTriggerButton: (compId: string) => void;
   onChangeHexValue: (compId: string, hexStr: string) => void;
@@ -99,6 +101,12 @@ function getComponentSize(
     case 'led':
     case 'logic_probe':
       return { w: 148, h: 58 };
+    case 'led_bar': {
+      const cfg = getLedBarConfig(comp.props);
+      const maxLen = cfg.labels.reduce((m, s) => Math.max(m, s.length), 2);
+      const w = Math.min(236, Math.max(168, Math.round(92 + maxLen * 6.5)));
+      return { w, h: Math.max(66, cfg.count * 20 + 34) };
+    }
   }
 }
 
@@ -147,6 +155,14 @@ function getPinPosition(
       y: startY + pin.index * stepY,
     };
   }
+  if (comp.type === 'led_bar') {
+    const startY = comp.y + 34;
+    const stepY = 20;
+    return {
+      x: comp.x,
+      y: startY + pin.index * stepY,
+    };
+  }
   return {
     x: pin.side === 'left' ? comp.x : comp.x + size.w,
     y: comp.y + size.h / 2,
@@ -183,6 +199,7 @@ export function VirtualLab({
   onAddWire,
   onDeleteWire,
   onDeleteComponent,
+  onDeleteComponents,
   onToggleSwitch,
   onTriggerButton,
   onChangeHexValue,
@@ -284,6 +301,7 @@ export function VirtualLab({
   }, [buses]);
 
   const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    wrapperRef.current?.focus();
     if (e.target === svgRef.current || (e.target as SVGElement).dataset.bg === 'true') {
       if (wiringFrom) {
         setWiringFrom(null);
@@ -410,16 +428,59 @@ export function VirtualLab({
       ? components.find((item) => item.id === primarySelectedId) ?? null
       : null;
 
-  const canDeleteSelected =
-    selectedComponentIds.length === 1 &&
-    (() => {
-      if (!primarySelectedComp) return false;
-      return primarySelectedComp.type !== 'gal_chip' || galCount > 1;
-    })();
+  const deletableSelectedIds = useMemo(() => {
+    let remainingGal = galCount;
+    const out: string[] = [];
+    for (const id of selectedComponentIds) {
+      const c = components.find((item) => item.id === id);
+      if (!c) continue;
+      if (c.type === 'gal_chip') {
+        if (remainingGal <= 1) continue;
+        remainingGal--;
+      }
+      out.push(id);
+    }
+    return out;
+  }, [components, selectedComponentIds, galCount]);
+
+  const canDeleteSelected = deletableSelectedIds.length > 0;
+
+  const triggerDeleteSelected = () => {
+    if (selectedWireId) {
+      onDeleteWire(selectedWireId);
+      onSelectWire(null);
+      return true;
+    }
+    if (deletableSelectedIds.length > 0) {
+      if (onDeleteComponents) {
+        onDeleteComponents(deletableSelectedIds);
+      } else {
+        onDeleteComponent(deletableSelectedIds[0]);
+      }
+      onSelectComponents(selectedComponentIds.filter((id) => !deletableSelectedIds.includes(id)));
+      return true;
+    }
+    return false;
+  };
 
   const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (triggerDeleteSelected()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+
+    if (e.key === 'Escape' && wiringFrom) {
+      e.preventDefault();
+      setWiringFrom(null);
+      return;
+    }
+
     if (!primarySelectedComp || primarySelectedComp.type !== 'hex_generator') return;
 
     const width = clampWidth(Number(primarySelectedComp.props.width ?? 4), 1, 16);
@@ -534,17 +595,19 @@ export function VirtualLab({
             <span>Smazat vodič</span>
           </button>
         )}
-        {canDeleteSelected && primarySelectedId && (
+        {canDeleteSelected && (
           <button
             type="button"
-            onClick={() => {
-              onDeleteComponent(primarySelectedId);
-              onSelectComponents([]);
-            }}
+            onClick={() => triggerDeleteSelected()}
+            title="Smazat vybranou součástku (klávesa Delete)"
             className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30 whitespace-nowrap shrink-0"
           >
             <Trash2 className="w-3 h-3" />
-            <span>Smazat součástku</span>
+            <span>
+              {deletableSelectedIds.length > 1
+                ? `Smazat (${deletableSelectedIds.length})`
+                : 'Smazat součástku'}
+            </span>
           </button>
         )}
       </div>
@@ -552,10 +615,10 @@ export function VirtualLab({
       {/* Wiring hint */}
       <div className="absolute bottom-3 left-3 z-20 px-2.5 py-1 rounded bg-[#111622]/90 border border-[#1e293b] text-[11px] text-slate-400 pointer-events-none">
         {wiringFrom
-          ? 'Klikněte na cílový pin pro propojení vodiče (kliknutí mimo zruší)'
+          ? 'Klikněte na cílový pin pro propojení vodiče (pravý klik nebo Esc zruší)'
           : primarySelectedComp?.type === 'hex_generator'
-            ? 'Vybrán generátor: ↑ / ↓ (±1) · Shift+↑/↓ nebo PageUp/PageDown (velký skok) · 2× klik pro zadání HEX'
-            : 'Klikněte na pin pro vodič · Shift+klik nebo Shift+tažení vybere podgraf pro syntézu do GAL'}
+            ? 'Generátor: ↑ / ↓ (±1) · Shift+↑/↓ (velký skok) · 2× klik HEX · Delete smaže prvek'
+            : 'Pin→pin propojí · Pravý klik na vodič ho odpojí · Delete smaže vybrané · Shift+tažení vybere blok'}
       </div>
 
       <svg
@@ -564,6 +627,12 @@ export function VirtualLab({
         onMouseDown={handleSvgMouseDown}
         onMouseMove={handleSvgMouseMove}
         onMouseUp={handleSvgMouseUp}
+        onContextMenu={(e) => {
+          if (wiringFrom) {
+            e.preventDefault();
+            setWiringFrom(null);
+          }
+        }}
         onWheel={handleWheel}
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDropFromPalette}
@@ -621,14 +690,29 @@ export function VirtualLab({
             return (
               <g
                 key={w.id}
+                onMouseDown={(e) => {
+                  if (e.button === 2) {
+                    e.stopPropagation();
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  wrapperRef.current?.focus();
                   onSelectWire(w.id);
                   onSelectComponents([]);
                 }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDeleteWire(w.id);
+                  if (selectedWireId === w.id) {
+                    onSelectWire(null);
+                  }
+                }}
                 className="cursor-pointer"
               >
-                <path d={pathD} fill="none" stroke="transparent" strokeWidth={12} />
+                <title>{`${w.name} (${wireVal}) — levý klik: vybrat · pravý klik: odpojit vodič`}</title>
+                <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
                 <path
                   d={pathD}
                   fill="none"
@@ -1288,6 +1372,68 @@ export function VirtualLab({
                       >
                         {pinVal} ({isOn ? 'ON' : 'OFF'})
                       </text>
+                    </g>
+                  );
+                })()}
+
+                {comp.type === 'led_bar' && (() => {
+                  const cfg = getLedBarConfig(comp.props);
+                  const ledColor =
+                    cfg.color === 'red'
+                      ? '#ef4444'
+                      : cfg.color === 'amber'
+                        ? '#f59e0b'
+                        : cfg.color === 'cyan'
+                          ? '#38bdf8'
+                          : '#22c55e';
+                  return (
+                    <g>
+                      <text
+                        x={comp.x + size.w - 10}
+                        y={comp.y + 17}
+                        textAnchor="end"
+                        fill="#64748b"
+                        fontSize={9.5}
+                        className="font-mono"
+                      >
+                        {cfg.count}× · act={cfg.activeLevel}
+                      </text>
+                      {cfg.labels.map((_, i) => {
+                        const rowY = comp.y + 34 + i * 20;
+                        const pinVal = snapshot?.pinStates[`${comp.id}:IN${i}`] ?? 'X';
+                        const isOn = pinVal === cfg.activeLevel;
+                        return (
+                          <g key={`led_${i}`}>
+                            <rect
+                              x={comp.x + size.w - 46}
+                              y={rowY - 6}
+                              width={18}
+                              height={12}
+                              rx={3}
+                              fill={isOn ? ledColor : '#0f172a'}
+                              stroke={
+                                isOn
+                                  ? ledColor
+                                  : pinVal === 'X'
+                                    ? '#f59e0b80'
+                                    : '#475569'
+                              }
+                              strokeWidth={1.3}
+                            />
+                            <text
+                              x={comp.x + size.w - 12}
+                              y={rowY + 3.5}
+                              textAnchor="end"
+                              fill={isOn ? '#f8fafc' : stateColor(pinVal)}
+                              fontSize={10}
+                              fontWeight={isOn ? 700 : 500}
+                              className="font-mono"
+                            >
+                              {pinVal}
+                            </text>
+                          </g>
+                        );
+                      })}
                     </g>
                   );
                 })()}

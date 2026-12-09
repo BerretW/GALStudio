@@ -87,6 +87,7 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteEntry[] }> = [
       { key: 'hex_generator', type: 'hex_generator', label: 'HEX generátor', desc: '1–16 bitů + sekvence' },
       { key: 'binary_counter', type: 'binary_counter', label: 'Binární čítač', desc: 'CLK / EN / RST' },
       { key: 'led', type: 'led', label: 'LED indikátor', desc: 'Aktivní H / L' },
+      { key: 'led_bar', type: 'led_bar', label: 'LED Bar', desc: '1–16 pojmenovaných LED' },
       { key: 'hex_display', type: 'hex_display', label: 'HEX displej', desc: 'Hodnota sběrnice' },
       { key: 'logic_probe', type: 'logic_probe', label: 'Logická sonda', desc: '0 / 1 / Z / X' },
       { key: 'constant', type: 'constant', label: 'Konstanta 0/1', desc: 'Pevná úroveň' },
@@ -634,7 +635,14 @@ export default function App() {
                 ? { width: 4 }
                 : type === 'led'
                   ? { activeLevel: '1', color: 'green' }
-                  : type === 'constant'
+                  : type === 'led_bar'
+                    ? {
+                        count: 8,
+                        activeLevel: '1',
+                        color: 'green',
+                        labels: ['L0', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7'],
+                      }
+                    : type === 'constant'
                     ? { value: '1' }
                     : type === 'ic_74xx'
                       ? { icId: extraProps?.icId ?? '74HCT00' }
@@ -1387,6 +1395,24 @@ export default function App() {
                     wires: activeProject.wires.filter(
                       (w) => w.from.componentId !== compId && w.to.componentId !== compId
                     ),
+                    referenceClockId:
+                      activeProject.referenceClockId === compId ? null : activeProject.referenceClockId,
+                  };
+                  commitActiveEdit(updated);
+                  initSimulator(updated, activeCompiledModel);
+                }}
+                onDeleteComponents={(compIds) => {
+                  const idSet = new Set(compIds);
+                  const updated = {
+                    ...activeProject,
+                    components: activeProject.components.filter((c) => !idSet.has(c.id)),
+                    wires: activeProject.wires.filter(
+                      (w) => !idSet.has(w.from.componentId) && !idSet.has(w.to.componentId)
+                    ),
+                    referenceClockId:
+                      activeProject.referenceClockId && idSet.has(activeProject.referenceClockId)
+                        ? null
+                        : activeProject.referenceClockId,
                   };
                   commitActiveEdit(updated);
                   initSimulator(updated, activeCompiledModel);

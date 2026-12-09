@@ -106,6 +106,80 @@ export const IC_74XX_PROFILES: Record<Ic74xxId, IcModelProfile> = {
       { kind: 'gate', outputPin: 12, op: 'NOT', inputs: [13] },
     ],
   },
+  '74HCT138': {
+    id: '74HCT138',
+    name: '74HCT138',
+    description: '3-to-8 Line Decoder / Demultiplexer (DIP16)',
+    packageType: 'DIP16',
+    pinCount: 16,
+    tPD_ps: 18_000,
+    tOE_ps: 0,
+    pins: [
+      { pin: 1, name: 'A0', direction: 'input' },
+      { pin: 2, name: 'A1', direction: 'input' },
+      { pin: 3, name: 'A2', direction: 'input' },
+      { pin: 4, name: '/E1', direction: 'input' },
+      { pin: 5, name: '/E2', direction: 'input' },
+      { pin: 6, name: 'E3', direction: 'input' },
+      { pin: 7, name: '/Y7', direction: 'output' },
+      { pin: 8, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 9, name: '/Y6', direction: 'output' },
+      { pin: 10, name: '/Y5', direction: 'output' },
+      { pin: 11, name: '/Y4', direction: 'output' },
+      { pin: 12, name: '/Y3', direction: 'output' },
+      { pin: 13, name: '/Y2', direction: 'output' },
+      { pin: 14, name: '/Y1', direction: 'output' },
+      { pin: 15, name: '/Y0', direction: 'output' },
+      { pin: 16, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [
+      { kind: 'decoder', outputPin: 15, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 0 },
+      { kind: 'decoder', outputPin: 14, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 1 },
+      { kind: 'decoder', outputPin: 13, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 2 },
+      { kind: 'decoder', outputPin: 12, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 3 },
+      { kind: 'decoder', outputPin: 11, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 4 },
+      { kind: 'decoder', outputPin: 10, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 5 },
+      { kind: 'decoder', outputPin: 9, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 6 },
+      { kind: 'decoder', outputPin: 7, activeLowOutput: true, enables: [{ pin: 4, activeHigh: false }, { pin: 5, activeHigh: false }, { pin: 6, activeHigh: true }], selectPins: [1, 2, 3], matchCode: 7 },
+    ],
+  },
+  '74HCT139': {
+    id: '74HCT139',
+    name: '74HCT139',
+    description: 'Dual 2-to-4 Line Decoder / Demultiplexer (DIP16)',
+    packageType: 'DIP16',
+    pinCount: 16,
+    tPD_ps: 17_000,
+    tOE_ps: 0,
+    pins: [
+      { pin: 1, name: '1/E', direction: 'input' },
+      { pin: 2, name: '1A0', direction: 'input' },
+      { pin: 3, name: '1A1', direction: 'input' },
+      { pin: 4, name: '1/Y0', direction: 'output' },
+      { pin: 5, name: '1/Y1', direction: 'output' },
+      { pin: 6, name: '1/Y2', direction: 'output' },
+      { pin: 7, name: '1/Y3', direction: 'output' },
+      { pin: 8, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 9, name: '2/Y3', direction: 'output' },
+      { pin: 10, name: '2/Y2', direction: 'output' },
+      { pin: 11, name: '2/Y1', direction: 'output' },
+      { pin: 12, name: '2/Y0', direction: 'output' },
+      { pin: 13, name: '2A1', direction: 'input' },
+      { pin: 14, name: '2A0', direction: 'input' },
+      { pin: 15, name: '2/E', direction: 'input' },
+      { pin: 16, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [
+      { kind: 'decoder', outputPin: 4, activeLowOutput: true, enables: [{ pin: 1, activeHigh: false }], selectPins: [2, 3], matchCode: 0 },
+      { kind: 'decoder', outputPin: 5, activeLowOutput: true, enables: [{ pin: 1, activeHigh: false }], selectPins: [2, 3], matchCode: 1 },
+      { kind: 'decoder', outputPin: 6, activeLowOutput: true, enables: [{ pin: 1, activeHigh: false }], selectPins: [2, 3], matchCode: 2 },
+      { kind: 'decoder', outputPin: 7, activeLowOutput: true, enables: [{ pin: 1, activeHigh: false }], selectPins: [2, 3], matchCode: 3 },
+      { kind: 'decoder', outputPin: 12, activeLowOutput: true, enables: [{ pin: 15, activeHigh: false }], selectPins: [14, 13], matchCode: 0 },
+      { kind: 'decoder', outputPin: 11, activeLowOutput: true, enables: [{ pin: 15, activeHigh: false }], selectPins: [14, 13], matchCode: 1 },
+      { kind: 'decoder', outputPin: 10, activeLowOutput: true, enables: [{ pin: 15, activeHigh: false }], selectPins: [14, 13], matchCode: 2 },
+      { kind: 'decoder', outputPin: 9, activeLowOutput: true, enables: [{ pin: 15, activeHigh: false }], selectPins: [14, 13], matchCode: 3 },
+    ],
+  },
   '74HCT244': {
     id: '74HCT244',
     name: '74HCT244',
@@ -251,6 +325,32 @@ export function evalIcOutputRule(
     }
     const inVals = rule.inputs.map(readPin);
     return { value: evalLogicGate4State(rule.op, inVals), isOeTransition: false };
+  }
+
+  if (rule.kind === 'decoder') {
+    let anyUnknown = false;
+    for (const en of rule.enables) {
+      const raw = readPin(en.pin);
+      if (raw === 'X' || raw === 'Z') {
+        anyUnknown = true;
+      } else {
+        const expected = en.activeHigh ? '1' : '0';
+        if (raw !== expected) {
+          return { value: rule.activeLowOutput ? '1' : '0', isOeTransition: false };
+        }
+      }
+    }
+    for (let bit = 0; bit < rule.selectPins.length; bit++) {
+      const raw = readPin(rule.selectPins[bit]);
+      const expectedBit = ((rule.matchCode >> bit) & 1) === 1 ? '1' : '0';
+      if (raw === 'X' || raw === 'Z') {
+        anyUnknown = true;
+      } else if (raw !== expectedBit) {
+        return { value: rule.activeLowOutput ? '1' : '0', isOeTransition: false };
+      }
+    }
+    if (anyUnknown) return { value: 'X', isOeTransition: false };
+    return { value: rule.activeLowOutput ? '0' : '1', isOeTransition: false };
   }
 
   // eq_comparator (74HCT688)

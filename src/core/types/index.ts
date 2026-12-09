@@ -301,6 +301,7 @@ export type VirtualComponentType =
   | 'hex_generator'
   | 'binary_counter'
   | 'led'
+  | 'led_bar'
   | 'hex_display'
   | 'logic_probe'
   | 'constant';
@@ -311,6 +312,8 @@ export type Ic74xxId =
   | '74HCT08'
   | '74HCT32'
   | '74HCT86'
+  | '74HCT138'
+  | '74HCT139'
   | '74HCT244'
   | '74HCT688';
 
@@ -337,13 +340,21 @@ export type IcOutputRule =
       enablePin: number;
       enableActiveLow: boolean;
       pairs: Array<[number, number]>;
+    }
+  | {
+      kind: 'decoder';
+      outputPin: number;
+      activeLowOutput: boolean;
+      enables: Array<{ pin: number; activeHigh: boolean }>;
+      selectPins: number[];
+      matchCode: number;
     };
 
 export interface IcModelProfile {
   id: Ic74xxId;
   name: string;
   description: string;
-  packageType: 'DIP14' | 'DIP20';
+  packageType: 'DIP14' | 'DIP16' | 'DIP20';
   pinCount: number;
   tPD_ps: number;
   tOE_ps: number;

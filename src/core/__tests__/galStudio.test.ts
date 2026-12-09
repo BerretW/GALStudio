@@ -5,7 +5,8 @@ import { compileCuplProject } from '../cupl/compiler';
 import { formatSopTerms, minimizeSop } from '../ir/optimizer';
 import { buildCompiledModelFromJedec, parseJedecText } from '../jedec/jedec';
 import { DigitalSimulationEngine } from '../sim/engine';
-import { stepHexValue } from '../sim/components';
+import { getComponentPins, stepHexValue } from '../sim/components';
+import { evalIcOutputRule, getIc74xxProfile } from '../devices/ic74xx';
 import { createExampleProjects } from '../project/examples';
 import { formatTimePs } from '../sim/exporters';
 import {
@@ -755,5 +756,205 @@ describe('V2 General Digital Lab: 74HCTxx, Multi-Chip, Gate Synthesis & Comparis
     expect(stepHexValue('FFFF', 16, 1)).toBe('0000');
     expect(stepHexValue('8000', 16, 0x100)).toBe('8100');
     expect(stepHexValue('F', 4, 1)).toBe('0');
+  });
+
+  it('evaluates 74HCT138 and 74HCT139 decoders, synthesizes 74HCT138 to GAL, and renders named led_bar pins', () => {
+    const ic138 = getIc74xxProfile('74HCT138');
+    expect(ic138.pinCount).toBe(16);
+    // Select A2,A1,A0 = 1,0,1 (code 5 -> pin 10 /Y5 active low), enables /E1=0, /E2=0, E3=1
+    const pinVals138: Record<number, '0' | '1' | 'X'> = {
+      1: '1', 2: '0', 3: '1',
+      4: '0', 5: '0', 6: '1',
+    };
+    const out138 = Object.fromEntries(
+      ic138.outputs.map((r) => [r.outputPin, evalIcOutputRule(r, (p) => pinVals138[p] ?? 'X').value])
+    );
+    expect(out138[10]).toBe('0'); // /Y5 = 0
+    expect(out138[15]).toBe('1'); // /Y0 = 1
+    expect(out138[7]).toBe('1');  // /Y7 = 1
+
+    // Disabled /E1=1 forces all outputs HIGH even if A0 is X
+    pinVals138[4] = '1';
+    pinVals138[1] = 'X';
+    expect(evalIcOutputRule(ic138.outputs[5], (p) => pinVals138[p] ?? 'X').value).toBe('1');
+
+    // Dual 74HCT139 independent halves
+    const ic139 = getIc74xxProfile('74HCT139');
+    const pinVals139: Record<number, '0' | '1' | 'X'> = {
+      1: '0', 2: '0', 3: '1',     // Decoder 1 code 2 -> pin 6 (1/Y2) = 0
+      15: '0', 14: '1', 13: '1',  // Decoder 2 code 3 -> pin 9 (2/Y3) = 0
+    };
+    expect(evalIcOutputRule(ic139.outputs.find((r) => r.outputPin === 6)!, (p) => pinVals139[p] ?? 'X').value).toBe('0');
+    expect(evalIcOutputRule(ic139.outputs.find((r) => r.outputPin === 4)!, (p) => pinVals139[p] ?? 'X').value).toBe('1');
+    expect(evalIcOutputRule(ic139.outputs.find((r) => r.outputPin === 9)!, (p) => pinVals139[p] ?? 'X').value).toBe('0');
+
+    // LED Bar custom count + named pins + live wire simulation
+    const ledBar: VirtualComponent = {
+      id: 'bar1',
+      type: 'led_bar',
+      label: 'STATUS',
+      x: 300,
+      y: 0,
+      props: { count: 3, activeLevel: '0', color: 'cyan', labels: ['/Y0', '/Y5', 'EN'] },
+    };
+    const barPins = getComponentPins(ledBar, 'GAL16V8D');
+    expect(barPins.map((p) => `${p.id}:${p.label}`)).toEqual(['IN0:/Y0', 'IN1:/Y5', 'IN2:EN']);
+
+    const components: VirtualComponent[] = [
+      { id: 'u1', type: 'ic_74xx', label: 'U1', x: 100, y: 0, props: { icId: '74HCT138' } },
+      { id: 'sw_a0', type: 'switch', label: 'A0', x: 0, y: 0, props: { value: '1' } },
+      { id: 'sw_a1', type: 'switch', label: 'A1', x: 0, y: 20, props: { value: '0' } },
+      { id: 'sw_a2', type: 'switch', label: 'A2', x: 0, y: 40, props: { value: '1' } },
+      { id: 'sw_e1', type: 'constant', label: 'GND', x: 0, y: 60, props: { value: '0' } },
+      { id: 'sw_e2', type: 'constant', label: 'GND2', x: 0, y: 80, props: { value: '0' } },
+      { id: 'sw_e3', type: 'constant', label: 'VCC', x: 0, y: 100, props: { value: '1' } },
+      ledBar,
+    ];
+    const wires: Wire[] = [
+      { id: 'w1', name: 'A0', from: { componentId: 'sw_a0', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '1' } },
+      { id: 'w2', name: 'A1', from: { componentId: 'sw_a1', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '2' } },
+      { id: 'w3', name: 'A2', from: { componentId: 'sw_a2', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '3' } },
+      { id: 'w4', name: 'E1', from: { componentId: 'sw_e1', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '4' } },
+      { id: 'w5', name: 'E2', from: { componentId: 'sw_e2', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '5' } },
+      { id: 'w6', name: 'E3', from: { componentId: 'sw_e3', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '6' } },
+      { id: 'w7', name: 'Y0_N', from: { componentId: 'u1', pinId: '15' }, to: { componentId: 'bar1', pinId: 'IN0' } },
+      { id: 'w8', name: 'Y5_N', from: { componentId: 'u1', pinId: '10' }, to: { componentId: 'bar1', pinId: 'IN1' } },
+    ];
+
+    const engine = new DigitalSimulationEngine({
+      deviceId: 'GAL16V8D',
+      compiledModel: null,
+      components,
+      wires,
+      buses: [],
+      mode: 'ideal',
+      referenceClockId: null,
+      testSteps: [],
+      assertions: [],
+    });
+    expect(engine.getSnapshot().pinStates['bar1:IN0']).toBe('1');
+    expect(engine.getSnapshot().pinStates['bar1:IN1']).toBe('0');
+
+    // Synthesizing 74HCT138 (Y0_N and Y5_N) into a GAL16V8D compiles cleanly
+    const synth = synthesizeSubgraphToGal({
+      selectedIds: ['u1'],
+      components,
+      wires,
+      targetDeviceId: 'GAL16V8D',
+    });
+    expect(synth.success).toBe(true);
+    expect(synth.compilation?.compiledModel).toBeDefined();
+  });
+
+  it('imports real WinCUPL p22v10 JEDEC (QF5828) with preamble, verifies checksum 71D7, and simulates identically to QF5892', () => {
+    const winCuplJedec = `\x02
+CUPL(WM)        5.0a  Serial# MW-10400000
+Device          p22v10  Library DLIB-h-40-17
+Created         Wed Dec 09 21:40:26 2026
+Name            p65.pld
+Partno          
+Revision        
+Date            
+Designer        
+Company         
+Assembly        
+Location        
+*QP24 
+*QF5828 
+*G0 
+*F0 
+*L00032 00000000000011111111111111111111
+*L00064 11111111111111111111111111111111
+*L00096 11111111111111111111111110111111
+*L00128 11110000000000000000000000000000
+*L00416 00000000000000000000000011111111
+*L00448 11111111111111111111111111111111
+*L00480 11111111111111111111111111111011
+*L00512 10110111111111110000000000000000
+*L00896 00000000000000000000000000001111
+*L00928 11111111111111111111111111111111
+*L00960 11111111111111111111111111111111
+*L00992 01111011011111111111000000000000
+*L01472 00000000000000000000000011111111
+*L01504 11111111111111111111111111111111
+*L01536 11111111111111111111111111110111
+*L01568 01110111111111111111111111111111
+*L01600 11110111111101110111111111111111
+*L01632 11111111111101111111111101110111
+*L01664 11111111111111111111011111111111
+*L01696 11110111011111111111111101111111
+*L01728 11111111111111110111011111111111
+*L01760 11111111011111111111111111110111
+*L01792 01111111111100000000000000000000
+*L02144 00000000000011111111111111111111
+*L02176 11111111111111111111111111111011
+*L02208 10111011101110111011011101111111
+*L02240 11110000000000000000000000000000
+*L02880 00000000000000000000000011111111
+*L02912 11111111111111111111111111111111
+*L02944 11110111111111111111111111111111
+*L02976 11111111011111110000000000000000
+*L03648 00001111111111111111111111111111
+*L03680 11111111111111110111111111111111
+*L03712 11111111111111111111101111110000
+*L04288 00000000000000000000000011111111
+*L04320 11111111111111111111111111111111
+*L04352 11110111111111111111111111111111
+*L04384 11111111101110010000000000000000
+*L05792 00000000000000000101010101010101
+*C71D7
+*\x037529`;
+
+    const galStudioJedec = `NOTE GAL Studio GAL22V10D-15LP JEDEC (datasheet-reference)*
+NOTE Design: p65 . pld*
+QP24*
+QF5892*
+G0*
+F0*
+L0044 11111111111111111111111111111111111111111111*
+L0088 11111111111111111111111111111111101111111111*
+L0440 11111111111111111111111111111111111111111111*
+L0484 11111111111111111111111110111011011111111111*
+L0924 11111111111111111111111111111111111111111111*
+L0968 11111111111111111111111101111011011111111111*
+L1496 11111111111111111111111111111111111111111111*
+L1540 11111111111101111111111111110111011111111111*
+L1584 11111111111111110111111111110111011111111111*
+L1628 11111111111111111111011111110111011111111111*
+L1672 11111111111111111111111101110111011111111111*
+L1716 11110111111111111111111111110111011111111111*
+L1760 11111111011111111111111111110111011111111111*
+L2156 11111111111111111111111111111111111111111111*
+L2200 11111011101110111011101110110111011111111111*
+L2904 11111111111111111111111111111111111111111111*
+L2948 01111111111111111111111111111111111101111111*
+L3652 11111111111111111111111111111111111111111111*
+L3696 01111111111111111111111111111111111110111111*
+L4312 11111111111111111111111111111111111111111111*
+L4356 01111111111111111111111111111111111110111001*
+L5808 01010101010101011111000011100110110010101100*
+L5852 0000010001110100000001000000111000110110*
+C7492*`;
+
+    const parsedWin = parseJedecText(winCuplJedec, 'GAL22V10D');
+    expect(parsedWin.diagnostics).toHaveLength(0);
+    expect(parsedWin.jedec?.deviceId).toBe('GAL22V10D');
+    expect(parsedWin.jedec?.totalFuses).toBe(5828);
+    expect(parsedWin.jedec?.fuseChecksum).toBe(0x71d7);
+
+    const parsedGal = parseJedecText(galStudioJedec, 'GAL22V10D');
+    expect(parsedGal.diagnostics).toHaveLength(0);
+    expect(parsedGal.jedec?.totalFuses).toBe(5892);
+
+    const modelWin = buildCompiledModelFromJedec(parsedWin.jedec!);
+    const modelGal = buildCompiledModelFromJedec(parsedGal.jedec!);
+
+    // Compare OLMC modes and fuse rows across all 8 used OLMCs (pins 23..16)
+    for (let idx = 0; idx < 8; idx++) {
+      expect(modelWin.olmcs[idx].mode).toBe(modelGal.olmcs[idx].mode);
+      expect(modelWin.olmcs[idx].invertOutput).toBe(modelGal.olmcs[idx].invertOutput);
+      expect(modelWin.olmcs[idx].dataRowActive).toEqual(modelGal.olmcs[idx].dataRowActive);
+      expect(modelWin.olmcs[idx].oeRowActive).toEqual(modelGal.olmcs[idx].oeRowActive);
+    }
   });
 });
