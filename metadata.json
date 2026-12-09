@@ -1,0 +1,6 @@
+{
+  "name": "GAL Studio",
+  "description": "Local web IDE for GAL16V8 and GAL22V10 programmable logic devices with CUPL compiler, JEDEC fuse mapper, interactive virtual lab, and event-driven logic analyzer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
