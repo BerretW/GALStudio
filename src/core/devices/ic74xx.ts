@@ -271,6 +271,139 @@ export const IC_74XX_PROFILES: Record<Ic74xxId, IcModelProfile> = {
       },
     ],
   },
+  '74HCT74': {
+    id: '74HCT74',
+    name: '74HCT74',
+    description: 'Dual D Flip-Flop w/ Preset & Clear (DIP14)',
+    packageType: 'DIP14',
+    pinCount: 14,
+    tPD_ps: 14_000,
+    tOE_ps: 0,
+    pins: [
+      { pin: 1, name: '1/CLR', direction: 'input' },
+      { pin: 2, name: '1D', direction: 'input' },
+      { pin: 3, name: '1CLK', direction: 'input' },
+      { pin: 4, name: '1/PRE', direction: 'input' },
+      { pin: 5, name: '1Q', direction: 'output' },
+      { pin: 6, name: '1/Q', direction: 'output' },
+      { pin: 7, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 8, name: '2/Q', direction: 'output' },
+      { pin: 9, name: '2Q', direction: 'output' },
+      { pin: 10, name: '2/PRE', direction: 'input' },
+      { pin: 11, name: '2CLK', direction: 'input' },
+      { pin: 12, name: '2D', direction: 'input' },
+      { pin: 13, name: '2/CLR', direction: 'input' },
+      { pin: 14, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [],
+  },
+  '74HCT151': {
+    id: '74HCT151',
+    name: '74HCT151',
+    description: '8-to-1 Line Multiplexer (DIP16)',
+    packageType: 'DIP16',
+    pinCount: 16,
+    tPD_ps: 16_000,
+    tOE_ps: 0,
+    pins: [
+      { pin: 1, name: 'D3', direction: 'input' },
+      { pin: 2, name: 'D2', direction: 'input' },
+      { pin: 3, name: 'D1', direction: 'input' },
+      { pin: 4, name: 'D0', direction: 'input' },
+      { pin: 5, name: 'Y', direction: 'output' },
+      { pin: 6, name: '/W', direction: 'output' },
+      { pin: 7, name: '/E', direction: 'input' },
+      { pin: 8, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 9, name: 'S2', direction: 'input' },
+      { pin: 10, name: 'S1', direction: 'input' },
+      { pin: 11, name: 'S0', direction: 'input' },
+      { pin: 12, name: 'D7', direction: 'input' },
+      { pin: 13, name: 'D6', direction: 'input' },
+      { pin: 14, name: 'D5', direction: 'input' },
+      { pin: 15, name: 'D4', direction: 'input' },
+      { pin: 16, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [
+      {
+        kind: 'mux8',
+        outputPin: 5,
+        inverted: false,
+        enablePin: 7,
+        enableActiveLow: true,
+        selectPins: [11, 10, 9],
+        dataPins: [4, 3, 2, 1, 15, 14, 13, 12],
+      },
+      {
+        kind: 'mux8',
+        outputPin: 6,
+        inverted: true,
+        enablePin: 7,
+        enableActiveLow: true,
+        selectPins: [11, 10, 9],
+        dataPins: [4, 3, 2, 1, 15, 14, 13, 12],
+      },
+    ],
+  },
+  '74HCT161': {
+    id: '74HCT161',
+    name: '74HCT161',
+    description: '4-Bit Synchronous Binary Counter (DIP16)',
+    packageType: 'DIP16',
+    pinCount: 16,
+    tPD_ps: 18_000,
+    tOE_ps: 0,
+    pins: [
+      { pin: 1, name: '/MR', direction: 'input' },
+      { pin: 2, name: 'CP', direction: 'input' },
+      { pin: 3, name: 'D0', direction: 'input' },
+      { pin: 4, name: 'D1', direction: 'input' },
+      { pin: 5, name: 'D2', direction: 'input' },
+      { pin: 6, name: 'D3', direction: 'input' },
+      { pin: 7, name: 'CEP', direction: 'input' },
+      { pin: 8, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 9, name: '/PE', direction: 'input' },
+      { pin: 10, name: 'CET', direction: 'input' },
+      { pin: 11, name: 'Q3', direction: 'output' },
+      { pin: 12, name: 'Q2', direction: 'output' },
+      { pin: 13, name: 'Q1', direction: 'output' },
+      { pin: 14, name: 'Q0', direction: 'output' },
+      { pin: 15, name: 'TC', direction: 'output' },
+      { pin: 16, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [],
+  },
+  '74HCT573': {
+    id: '74HCT573',
+    name: '74HCT573',
+    description: 'Octal D-Type Transparent Latch 3-State (DIP20)',
+    packageType: 'DIP20',
+    pinCount: 20,
+    tPD_ps: 14_000,
+    tOE_ps: 15_000,
+    pins: [
+      { pin: 1, name: '/OE', direction: 'input' },
+      { pin: 2, name: 'D0', direction: 'input' },
+      { pin: 3, name: 'D1', direction: 'input' },
+      { pin: 4, name: 'D2', direction: 'input' },
+      { pin: 5, name: 'D3', direction: 'input' },
+      { pin: 6, name: 'D4', direction: 'input' },
+      { pin: 7, name: 'D5', direction: 'input' },
+      { pin: 8, name: 'D6', direction: 'input' },
+      { pin: 9, name: 'D7', direction: 'input' },
+      { pin: 10, name: 'GND', direction: 'power', powerRail: 'GND' },
+      { pin: 11, name: 'LE', direction: 'input' },
+      { pin: 12, name: 'Q7', direction: 'output' },
+      { pin: 13, name: 'Q6', direction: 'output' },
+      { pin: 14, name: 'Q5', direction: 'output' },
+      { pin: 15, name: 'Q4', direction: 'output' },
+      { pin: 16, name: 'Q3', direction: 'output' },
+      { pin: 17, name: 'Q2', direction: 'output' },
+      { pin: 18, name: 'Q1', direction: 'output' },
+      { pin: 19, name: 'Q0', direction: 'output' },
+      { pin: 20, name: 'VCC', direction: 'power', powerRail: 'VCC' },
+    ],
+    outputs: [],
+  },
 };
 
 export function getIc74xxProfile(id: string): IcModelProfile {
@@ -351,6 +484,31 @@ export function evalIcOutputRule(
     }
     if (anyUnknown) return { value: 'X', isOeTransition: false };
     return { value: rule.activeLowOutput ? '0' : '1', isOeTransition: false };
+  }
+
+  if (rule.kind === 'mux8') {
+    const enRaw = readPin(rule.enablePin);
+    if (enRaw === 'X' || enRaw === 'Z') {
+      return { value: 'X', isOeTransition: false };
+    }
+    const enabled = rule.enableActiveLow ? enRaw === '0' : enRaw === '1';
+    if (!enabled) {
+      return { value: rule.inverted ? '1' : '0', isOeTransition: false };
+    }
+    let idx = 0;
+    for (let b = 0; b < 3; b++) {
+      const sv = readPin(rule.selectPins[b]);
+      if (sv === 'X' || sv === 'Z') {
+        return { value: 'X', isOeTransition: false };
+      }
+      if (sv === '1') idx |= 1 << b;
+    }
+    const dVal = readPin(rule.dataPins[idx]);
+    if (dVal === 'X' || dVal === 'Z') {
+      return { value: 'X', isOeTransition: false };
+    }
+    const out = rule.inverted ? (dVal === '1' ? '0' : '1') : dVal;
+    return { value: out, isOeTransition: false };
   }
 
   // eq_comparator (74HCT688)

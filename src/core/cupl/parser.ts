@@ -360,7 +360,7 @@ export function parseCupl(source: string): ParseResult {
         diagnostics.push({
           severity: 'error',
           stage: 'parser',
-          message: `Nepodporovaná CUPL konstrukce '${t.lexeme}' v V1. Použijte logické rovnice (.D, .OE, .AR, .SP), FIELD nebo TABLE.`,
+          message: `Nepodporovaná CUPL konstrukce '${t.lexeme}'. Použijte logické rovnice (.D, .T, .OE, .AR, .AP, .SP, .CK, .CE), NODE, FIELD nebo TABLE.`,
           location: t.location,
         });
         skipToSemi();
@@ -410,6 +410,15 @@ export function parseCupl(source: string): ParseResult {
         const { names, activeLow, loc } = parsePinListOrName();
         expect('SEMI', "Chybí ';' na konci deklarace NODE.");
         for (const name of names) {
+          if (isReservedCuplSignalName(name)) {
+            diagnostics.push({
+              severity: 'error',
+              stage: 'parser',
+              message: `Název '${name}' je rezervované klíčové slovo jazyka CUPL a nelze jej použít jako název NODE.`,
+              location: loc,
+            });
+            continue;
+          }
           nodes.push({ signalName: name, activeLow, location: loc });
         }
         continue;
@@ -503,18 +512,27 @@ export function parseCupl(source: string): ParseResult {
         targetNames = [targetTok.lexeme];
       }
 
-      let extension: 'D' | 'OE' | 'AR' | 'SP' | undefined;
+      let extension: CuplEquation['extension'];
       if (match('DOT')) {
-        const extTok = expect('IDENT', "Očekávána přípona (.D, .OE, .AR, .SP) za tečkou.");
+        const extTok = expect('IDENT', "Očekávána přípona (.D, .T, .OE, .AR, .AP, .SP, .CK, .CE) za tečkou.");
         if (extTok) {
           const extUpper = extTok.lexeme.toUpperCase();
-          if (extUpper === 'D' || extUpper === 'OE' || extUpper === 'AR' || extUpper === 'SP') {
+          if (
+            extUpper === 'D' ||
+            extUpper === 'T' ||
+            extUpper === 'OE' ||
+            extUpper === 'AR' ||
+            extUpper === 'SP' ||
+            extUpper === 'AP' ||
+            extUpper === 'CK' ||
+            extUpper === 'CE'
+          ) {
             extension = extUpper;
           } else {
             diagnostics.push({
               severity: 'error',
               stage: 'parser',
-              message: `Nepodporovaná přípona signálu '.${extTok.lexeme}'. Podporovány jsou pouze .D, .OE, .AR, .SP.`,
+              message: `Nepodporovaná přípona signálu '.${extTok.lexeme}'. Podporovány jsou .D, .T, .OE, .AR, .AP, .SP, .CK, .CE.`,
               location: extTok.location,
             });
           }

@@ -83,19 +83,9 @@ export function analyzeCuplSemantics(
     }
   }
 
-  // 2. Reject NODE declarations (GAL16V8 and GAL22V10 have no buried macrocells without physical pins)
-  for (const node of program.nodes) {
-    diagnostics.push({
-      severity: 'error',
-      stage: 'semantic',
-      message: `Deklarace NODE '${node.signalName}' není podporována na ${profile.displayName}, protože všechny makrobuňky jsou pevně vázány na fyzické piny.`,
-      location: node.location,
-    });
-  }
-
-  // 3. Validate PIN declarations
+  // 2. Validate PIN & NODE declarations
   const byPin = new Map<number, { name: string; activeLow: boolean }>();
-  const bySignal = new Map<string, { pin: number; activeLow: boolean }>();
+  const bySignal = new Map<string, { pin?: number; activeLow: boolean; kind: 'pin' | 'node' }>();
 
   for (const decl of program.pins) {
     const pinSpec = profile.pins.find((p) => p.pin === decl.pin);
@@ -132,13 +122,36 @@ export function analyzeCuplSemantics(
       diagnostics.push({
         severity: 'error',
         stage: 'semantic',
-        message: `Duplicitní deklarace signálu '${decl.signalName}' (již na pinu ${prev.pin}).`,
+        message: `Duplicitní deklarace signálu '${decl.signalName}' (${prev.pin ? `již na pinu ${prev.pin}` : 'již jako NODE'}).`,
         location: decl.location,
       });
       continue;
     }
     byPin.set(decl.pin, { name: decl.signalName, activeLow: decl.activeLow });
-    bySignal.set(decl.signalName, { pin: decl.pin, activeLow: decl.activeLow });
+    bySignal.set(decl.signalName, { pin: decl.pin, activeLow: decl.activeLow, kind: 'pin' });
+  }
+
+  for (const node of program.nodes) {
+    if (!profile.supportsBuriedNodes) {
+      diagnostics.push({
+        severity: 'error',
+        stage: 'semantic',
+        message: `Deklarace NODE '${node.signalName}' není podporována na ${profile.displayName}, protože všechny makrobuňky jsou pevně vázány na fyzické piny.`,
+        location: node.location,
+      });
+      continue;
+    }
+    if (bySignal.has(node.signalName)) {
+      const prev = bySignal.get(node.signalName)!;
+      diagnostics.push({
+        severity: 'error',
+        stage: 'semantic',
+        message: `Duplicitní deklarace signálu '${node.signalName}' (${prev.pin ? `již na pinu ${prev.pin}` : 'již jako NODE'}).`,
+        location: node.location,
+      });
+      continue;
+    }
+    bySignal.set(node.signalName, { activeLow: node.activeLow, kind: 'node' });
   }
 
   // 4. Validate FIELD declarations
@@ -224,17 +237,127 @@ export function analyzeCuplSemantics(
     }
   }
 
-  // 6. Validate all equations (target exists, RHS signals declared, no duplicate target+ext)
+  // 6. Expand vector FIELD assignments and validate all equations
   const seenTargets = new Set<string>();
+  const targetExtensions = new Map<string, Set<LogicEquationIR['extension']>>();
+  const controlExtLocations = new Map<
+    string,
+    { ext: LogicEquationIR['extension']; location: typeof program.equations[number]['location'] }
+  >();
   const irEquations: LogicEquationIR[] = [];
 
-  const allEqs = [
-    ...program.equations.map((eq) => ({
+  const specializeExprForFieldBit = (
+    expr: BooleanExpr,
+    targetFieldName: string,
+    targetWidth: number,
+    bitIdx: number,
+    loc: typeof program.equations[number]['location'],
+    errorFlag: { hasError: boolean }
+  ): BooleanExpr => {
+    switch (expr.type) {
+      case 'const':
+        return expr;
+      case 'signal': {
+        if (bySignal.has(expr.name)) {
+          // 1-bit scalar PIN/NODE signal broadcasts to every bit of target FIELD
+          return expr;
+        }
+        const rhsMembers = fieldMap.get(expr.name);
+        if (rhsMembers) {
+          if (rhsMembers.length !== targetWidth) {
+            if (bitIdx === 0) {
+              diagnostics.push({
+                severity: 'error',
+                stage: 'semantic',
+                message: `Šířka pole '${expr.name}' (${rhsMembers.length} b) neodpovídá cílovému poli '${targetFieldName}' (${targetWidth} b).`,
+                location: loc,
+              });
+            }
+            errorFlag.hasError = true;
+            return { type: 'const', value: 0 };
+          }
+          return { type: 'signal', name: rhsMembers[bitIdx] };
+        }
+        if (bitIdx === 0) {
+          diagnostics.push({
+            severity: 'error',
+            stage: 'semantic',
+            message: `Nedeklarovaný signál nebo pole '${expr.name}' v rovnici pro '${targetFieldName}'.`,
+            location: loc,
+          });
+        }
+        errorFlag.hasError = true;
+        return { type: 'const', value: 0 };
+      }
+      case 'not':
+        return {
+          type: 'not',
+          expr: specializeExprForFieldBit(expr.expr, targetFieldName, targetWidth, bitIdx, loc, errorFlag),
+        };
+      case 'and':
+      case 'or':
+      case 'xor':
+        return {
+          type: expr.type,
+          left: specializeExprForFieldBit(expr.left, targetFieldName, targetWidth, bitIdx, loc, errorFlag),
+          right: specializeExprForFieldBit(expr.right, targetFieldName, targetWidth, bitIdx, loc, errorFlag),
+        };
+    }
+  };
+
+  const expandedFieldEquations: Array<{
+    target: string;
+    extension: LogicEquationIR['extension'];
+    expr: BooleanExpr;
+    location: typeof program.equations[number]['location'];
+  }> = [];
+
+  for (const eq of program.equations) {
+    const ext = (eq.extension ?? 'COMB') as LogicEquationIR['extension'];
+    const targetMembers = fieldMap.get(eq.target);
+    if (targetMembers) {
+      if (!profile.isCpld && (ext === 'AR' || ext === 'SP') && targetMembers.length > 1) {
+        diagnostics.push({
+          severity: 'error',
+          stage: 'semantic',
+          message: `Příponu .${ext} nelze na ${profile.displayName} přiřadit vícebitovému poli '${eq.target}'.`,
+          location: eq.location,
+        });
+        continue;
+      }
+      if (targetMembers.length === 0) continue;
+      const errFlag = { hasError: false };
+      for (let bitIdx = 0; bitIdx < targetMembers.length; bitIdx++) {
+        const bitExpr = specializeExprForFieldBit(
+          eq.expr,
+          eq.target,
+          targetMembers.length,
+          bitIdx,
+          eq.location,
+          errFlag
+        );
+        if (!errFlag.hasError) {
+          expandedFieldEquations.push({
+            target: targetMembers[bitIdx],
+            extension: ext,
+            expr: bitExpr,
+            location: eq.location,
+          });
+        }
+      }
+      continue;
+    }
+
+    expandedFieldEquations.push({
       target: eq.target,
-      extension: (eq.extension ?? 'COMB') as LogicEquationIR['extension'],
+      extension: ext,
       expr: eq.expr,
       location: eq.location,
-    })),
+    });
+  }
+
+  const allEqs = [
+    ...expandedFieldEquations,
     ...expandedTableEquations.map((eq) => ({
       target: eq.target,
       extension: 'COMB' as const,
@@ -252,28 +375,60 @@ export function analyzeCuplSemantics(
         stage: 'semantic',
         message: missingPinSpace
           ? `Cílový signál '${eq.target}' není deklarován. Chybí mezera za klíčovým slovem PIN? Správně: 'PIN ${missingPinSpace[1]} = nazev ;'.`
-          : `Cílový signál '${eq.target}' není deklarován příkazem PIN.`,
+          : `Cílový signál '${eq.target}' není deklarován příkazem PIN ani NODE.`,
         location: eq.location,
       });
       continue;
     }
 
-    const pinSpec = profile.pins.find((p) => p.pin === sigInfo.pin)!;
-    if (pinSpec.role !== 'io') {
+    if (sigInfo.kind === 'pin' && sigInfo.pin !== undefined) {
+      const pinSpec = profile.pins.find((p) => p.pin === sigInfo.pin)!;
+      if (pinSpec.role !== 'io') {
+        diagnostics.push({
+          severity: 'error',
+          stage: 'semantic',
+          message: `Pin ${sigInfo.pin} ('${eq.target}') je vyhrazený vstup (${pinSpec.name}) a nemůže být výstupem rovnice.`,
+          location: eq.location,
+        });
+        continue;
+      }
+    } else if (sigInfo.kind === 'node' && eq.extension === 'OE') {
       diagnostics.push({
         severity: 'error',
         stage: 'semantic',
-        message: `Pin ${sigInfo.pin} ('${eq.target}') je vyhrazený vstup (${pinSpec.name}) a nemůže být výstupem rovnice.`,
+        message: `Vnitřní makrobuňka NODE '${eq.target}' nemá fyzický pin, proto nepodporuje třístavovou příponu .OE.`,
         location: eq.location,
       });
       continue;
     }
 
-    if ((eq.extension === 'AR' || eq.extension === 'SP') && !profile.supportsAsyncReset) {
+    if ((eq.extension === 'T' || eq.extension === 'AP' || eq.extension === 'CK' || eq.extension === 'CE') && !profile.isCpld) {
       diagnostics.push({
         severity: 'error',
         stage: 'semantic',
-        message: `Přípona .${eq.extension} není na obvodu ${profile.displayName} hardwarově podporována (podporuje ji pouze GAL22V10).`,
+        message: `Přípona .${eq.extension} není na obvodu ${profile.displayName} podporována (vyžaduje CPLD ATF1504AS nebo ATF1508AS).`,
+        location: eq.location,
+      });
+      continue;
+    }
+
+    if (eq.extension === 'AR' && !profile.supportsAsyncReset) {
+      diagnostics.push({
+        severity: 'error',
+        stage: 'semantic',
+        message: `Přípona .AR není na obvodu ${profile.displayName} hardwarově podporována.`,
+        location: eq.location,
+      });
+      continue;
+    }
+
+    if (eq.extension === 'SP' && !profile.supportsSyncPreset) {
+      diagnostics.push({
+        severity: 'error',
+        stage: 'semantic',
+        message: profile.isCpld
+          ? `Obvod ${profile.displayName} nepodporuje .SP (Synchronous Preset). Pro asynchronní přednastavení použijte příponu .AP.`
+          : `Přípona .SP není na obvodu ${profile.displayName} hardwarově podporována (podporuje ji pouze GAL22V10).`,
         location: eq.location,
       });
       continue;
@@ -291,18 +446,29 @@ export function analyzeCuplSemantics(
     }
     seenTargets.add(key);
 
-    // Prevent mixing COMB and .D on same output
+    const exts = targetExtensions.get(eq.target) ?? new Set<LogicEquationIR['extension']>();
+    exts.add(eq.extension);
+    targetExtensions.set(eq.target, exts);
+
+    // Prevent mixing COMB, .D, and .T on the same target
     if (
-      (eq.extension === 'COMB' && seenTargets.has(`${eq.target}.D`)) ||
-      (eq.extension === 'D' && seenTargets.has(`${eq.target}.COMB`))
+      (eq.extension === 'COMB' && (exts.has('D') || exts.has('T'))) ||
+      (eq.extension === 'D' && (exts.has('COMB') || exts.has('T'))) ||
+      (eq.extension === 'T' && (exts.has('COMB') || exts.has('D')))
     ) {
       diagnostics.push({
         severity: 'error',
         stage: 'semantic',
-        message: `Signál '${eq.target}' nemůže být současně kombinační i registrovaný (.D).`,
+        message: `Signál '${eq.target}' nemůže kombinovat různé datové režimy (kombinační / .D / .T) na jedné makrobuňce.`,
         location: eq.location,
       });
       continue;
+    }
+
+    if (eq.extension === 'CK' || eq.extension === 'CE' || eq.extension === 'AR' || eq.extension === 'AP') {
+      if (!controlExtLocations.has(eq.target)) {
+        controlExtLocations.set(eq.target, { ext: eq.extension, location: eq.location });
+      }
     }
 
     // Check RHS signals
@@ -311,10 +477,13 @@ export function analyzeCuplSemantics(
     let rhsError = false;
     for (const s of rhsSigs) {
       if (!bySignal.has(s)) {
+        const fMembers = fieldMap.get(s);
         diagnostics.push({
           severity: 'error',
           stage: 'semantic',
-          message: `Nedeklarovaný signál '${s}' v rovnici pro '${eq.target}'.`,
+          message: fMembers
+            ? `Vícebitové pole '${s}' (${fMembers.length} b) nelze použít bez porovnání ':' v jednobitové rovnici pro '${eq.target}'.`
+            : `Nedeklarovaný signál '${s}' v rovnici pro '${eq.target}'.`,
           location: eq.location,
         });
         rhsError = true;
@@ -322,7 +491,6 @@ export function analyzeCuplSemantics(
     }
     if (rhsError) continue;
 
-    // Defer SOP conversion to IR/Optimizer stage by passing raw expr wrapped via a single-pass converter
     irEquations.push({
       target: eq.target,
       extension: eq.extension,
@@ -330,6 +498,21 @@ export function analyzeCuplSemantics(
       declaredActiveLow: sigInfo.activeLow,
       sourceLocation: eq.location,
     });
+  }
+
+  // On CPLDs, ensure control extensions (.CK, .CE, .AR, .AP) only belong to registered (.D or .T) targets
+  if (profile.isCpld) {
+    for (const [target, info] of controlExtLocations.entries()) {
+      const exts = targetExtensions.get(target);
+      if (!exts?.has('D') && !exts?.has('T')) {
+        diagnostics.push({
+          severity: 'error',
+          stage: 'semantic',
+          message: `Přípona .${info.ext} u signálu '${target}' vyžaduje registrovanou rovnici (${target}.D nebo ${target}.T).`,
+          location: info.location,
+        });
+      }
+    }
   }
 
   const hasErrors = diagnostics.some((d) => d.severity === 'error');
@@ -341,12 +524,20 @@ export function analyzeCuplSemantics(
     sourceLanguage: 'cupl',
     moduleName: program.header.name || 'Untitled',
     targetDeviceHint: program.header.device,
-    signals: program.pins.map((p) => ({
-      name: p.signalName,
-      pin: p.pin,
-      declaredActiveLow: p.activeLow,
-      kind: 'pin',
-    })),
+    signals: [
+      ...program.pins.map((p) => ({
+        name: p.signalName,
+        pin: p.pin,
+        declaredActiveLow: p.activeLow,
+        kind: 'pin' as const,
+      })),
+      ...program.nodes.map((n) => ({
+        name: n.signalName,
+        pin: undefined,
+        declaredActiveLow: n.activeLow,
+        kind: 'node' as const,
+      })),
+    ],
     equations: irEquations,
   };
 

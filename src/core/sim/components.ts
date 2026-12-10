@@ -1,5 +1,5 @@
 import { getIc74xxProfile } from '../devices/ic74xx';
-import { getDeviceProfile } from '../devices/profiles';
+import { getDeviceProfile, getPlccSideLayout } from '../devices/profiles';
 import type {
   ComponentPinDef,
   CompiledGalModel,
@@ -14,7 +14,13 @@ export function getEffectiveGalConfig(
 ): { deviceId: DeviceId; compiledModel: CompiledGalModel | null; speedGrade?: string } {
   const propDev = comp.props.deviceId;
   const deviceId: DeviceId =
-    propDev === 'GAL16V8D' || propDev === 'GAL22V10D' || propDev === 'GAL20V8D' ? propDev : defaultDeviceId;
+    propDev === 'GAL16V8D' ||
+    propDev === 'GAL22V10D' ||
+    propDev === 'GAL20V8D' ||
+    propDev === 'ATF1504AS' ||
+    propDev === 'ATF1508AS'
+      ? propDev
+      : defaultDeviceId;
   const speedGrade = typeof comp.props.speedGrade === 'string' ? comp.props.speedGrade : undefined;
   const propModel = comp.props.compiledModel as CompiledGalModel | undefined;
   if (propModel && propModel.deviceId === deviceId) {
@@ -35,8 +41,36 @@ export function getComponentPins(
     case 'gal_chip': {
       const eff = getEffectiveGalConfig(comp, deviceId, compiledModel);
       const profile = getDeviceProfile(eff.deviceId);
-      const half = profile.pinCount / 2;
       const pins: ComponentPinDef[] = [];
+
+      if (profile.packageType === 'PLCC44' || profile.packageType === 'PLCC84') {
+        const layout = getPlccSideLayout(profile.pinCount as 44 | 84);
+        const sideMap = new Map<number, { side: ComponentPinDef['side']; index: number }>();
+        layout.top.forEach((p, idx) => sideMap.set(p, { side: 'top', index: idx }));
+        layout.left.forEach((p, idx) => sideMap.set(p, { side: 'left', index: idx }));
+        layout.bottom.forEach((p, idx) => sideMap.set(p, { side: 'bottom', index: idx }));
+        layout.right.forEach((p, idx) => sideMap.set(p, { side: 'right', index: idx }));
+
+        for (const p of profile.pins) {
+          const pos = sideMap.get(p.pin) ?? { side: 'left' as const, index: 0 };
+          const customName = eff.compiledModel?.pinNames[p.pin];
+          const label =
+            customName && customName !== 'NC' && !p.isPower ? customName : p.name;
+          let direction: ComponentPinDef['direction'] = 'input';
+          if (p.isPower) direction = 'power';
+          else if (p.role === 'io') direction = 'bidirectional';
+          pins.push({
+            id: String(p.pin),
+            label,
+            direction,
+            side: pos.side,
+            index: pos.index,
+          });
+        }
+        return pins;
+      }
+
+      const half = profile.pinCount / 2;
       for (let i = 0; i < profile.pins.length; i++) {
         const p = profile.pins[i];
         const side: 'left' | 'right' = p.pin <= half ? 'left' : 'right';
@@ -115,6 +149,28 @@ export function getComponentPins(
       return cfg.labels.map((lbl, i) => ({
         id: `IN${i}`,
         label: lbl,
+        direction: 'input' as const,
+        side: 'left' as const,
+        index: i,
+      }));
+    }
+
+    case 'dip_switch': {
+      const cfg = getDipSwitchConfig(comp.props);
+      return cfg.labels.map((lbl, i) => ({
+        id: `D${i}`,
+        label: lbl,
+        direction: 'output' as const,
+        side: 'right' as const,
+        index: i,
+      }));
+    }
+
+    case 'seven_segment': {
+      const segs = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'DP'];
+      return segs.map((seg, i) => ({
+        id: seg,
+        label: seg,
         direction: 'input' as const,
         side: 'left' as const,
         index: i,
@@ -200,6 +256,37 @@ export function getLedBarConfig(props: Record<string, unknown>): {
     return val || `L${i}`;
   });
   return { count, activeLevel, color, labels };
+}
+
+export function getDipSwitchConfig(props: Record<string, unknown>): {
+  width: number;
+  values: Array<'0' | '1'>;
+  labels: string[];
+} {
+  const width = clampWidth(Number(props.width ?? 4), 1, 8);
+  const rawValues = Array.isArray(props.values) ? props.values : [];
+  const values: Array<'0' | '1'> = Array.from({ length: width }, (_, i) =>
+    rawValues[i] === '1' ? '1' : '0'
+  );
+  const rawLabels = Array.isArray(props.labels) ? props.labels : [];
+  const labels = Array.from({ length: width }, (_, i) => {
+    const val = typeof rawLabels[i] === 'string' ? rawLabels[i].trim() : '';
+    return val || `SW${i}`;
+  });
+  return { width, values, labels };
+}
+
+export function getSevenSegmentConfig(props: Record<string, unknown>): {
+  polarity: 'cathode' | 'anode';
+  color: 'red' | 'green' | 'amber' | 'cyan';
+} {
+  const polarity = props.polarity === 'anode' ? 'anode' : 'cathode';
+  const rawColor = String(props.color ?? 'red');
+  const color =
+    rawColor === 'red' || rawColor === 'amber' || rawColor === 'cyan' || rawColor === 'green'
+      ? rawColor
+      : 'red';
+  return { polarity, color };
 }
 
 export function getHexCoarseStep(width: number): number {

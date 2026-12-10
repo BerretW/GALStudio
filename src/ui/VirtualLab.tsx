@@ -4,9 +4,11 @@ import { getDeviceProfile } from '../core/devices/profiles';
 import {
   clampWidth,
   getComponentPins,
+  getDipSwitchConfig,
   getEffectiveGalConfig,
   getHexCoarseStep,
   getLedBarConfig,
+  getSevenSegmentConfig,
   stepHexValue,
 } from '../core/sim/components';
 import { isSynthesizableComponent } from '../core/synth/schematicSynth';
@@ -21,7 +23,31 @@ import type {
   VirtualComponentType,
   Wire,
 } from '../core/types';
-import { ZoomIn, ZoomOut, Maximize2, Trash2, Unlink, BoxSelect, Cpu } from 'lucide-react';
+import {
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  Trash2,
+  Unlink,
+  BoxSelect,
+  Cpu,
+  Undo2,
+  Redo2,
+  Cable,
+  X,
+} from 'lucide-react';
+
+export interface BulkWireRequest {
+  pairs: Array<{
+    from: { componentId: string; pinId: string };
+    to: { componentId: string; pinId: string };
+    wireName: string;
+    bitIndex: number;
+  }>;
+  createBus: boolean;
+  busName: string;
+  addToAnalyzer: boolean;
+}
 
 interface VirtualLabProps {
   deviceId: DeviceId;
@@ -32,9 +58,14 @@ interface VirtualLabProps {
   snapshot: SimulationSnapshot | null;
   selectedComponentIds: string[];
   selectedWireId: string | null;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
   onSelectComponents: (ids: string[]) => void;
   onSelectWire: (id: string | null) => void;
   onMoveComponent: (id: string, x: number, y: number) => void;
+  onMoveComponentCommit?: (id: string, origX: number, origY: number) => void;
   onAddComponent: (
     type: VirtualComponentType,
     x: number,
@@ -42,10 +73,12 @@ interface VirtualLabProps {
     extraProps?: Record<string, unknown>
   ) => void;
   onAddWire: (from: { componentId: string; pinId: string }, to: { componentId: string; pinId: string }) => void;
+  onAddBulkWires?: (req: BulkWireRequest) => void;
   onDeleteWire: (wireId: string) => void;
   onDeleteComponent: (compId: string) => void;
   onDeleteComponents?: (compIds: string[]) => void;
   onToggleSwitch: (compId: string, val: LogicValue) => void;
+  onToggleDipBit?: (compId: string, bitIndex: number, val: '0' | '1') => void;
   onTriggerButton: (compId: string) => void;
   onChangeHexValue: (compId: string, hexStr: string) => void;
   onSynthesizeSelection: (targetDeviceId: DeviceId) => void;
@@ -66,6 +99,12 @@ function getComponentSize(
     case 'gal_chip': {
       const eff = getEffectiveGalConfig(comp, deviceId, compiledModel);
       const profile = getDeviceProfile(eff.deviceId);
+      if (profile.packageType === 'PLCC44') {
+        return { w: 380, h: 380 };
+      }
+      if (profile.packageType === 'PLCC84') {
+        return { w: 540, h: 540 };
+      }
       const half = profile.pinCount / 2;
       return { w: 200, h: Math.max(240, half * 24 + 44) };
     }
@@ -107,6 +146,14 @@ function getComponentSize(
       const w = Math.min(236, Math.max(168, Math.round(92 + maxLen * 6.5)));
       return { w, h: Math.max(66, cfg.count * 20 + 34) };
     }
+    case 'dip_switch': {
+      const cfg = getDipSwitchConfig(comp.props);
+      const maxLen = cfg.labels.reduce((m, s) => Math.max(m, s.length), 3);
+      const w = Math.min(220, Math.max(156, Math.round(96 + maxLen * 6.5)));
+      return { w, h: Math.max(66, cfg.width * 20 + 34) };
+    }
+    case 'seven_segment':
+      return { w: 152, h: 174 };
   }
 }
 
@@ -118,6 +165,24 @@ function getPinPosition(
 ): { x: number; y: number } {
   const size = getComponentSize(comp, deviceId, compiledModel);
   if (comp.type === 'gal_chip' || comp.type === 'ic_74xx') {
+    if (comp.type === 'gal_chip') {
+      const eff = getEffectiveGalConfig(comp, deviceId, compiledModel);
+      const profile = getDeviceProfile(eff.deviceId);
+      if (profile.packageType === 'PLCC44' || profile.packageType === 'PLCC84') {
+        const edgeMargin = 70;
+        const step = profile.pinCount === 44 ? 24 : 20;
+        if (pin.side === 'top') {
+          return { x: comp.x + edgeMargin + pin.index * step, y: comp.y };
+        }
+        if (pin.side === 'bottom') {
+          return { x: comp.x + edgeMargin + pin.index * step, y: comp.y + size.h };
+        }
+        if (pin.side === 'left') {
+          return { x: comp.x, y: comp.y + edgeMargin + pin.index * step };
+        }
+        return { x: comp.x + size.w, y: comp.y + edgeMargin + pin.index * step };
+      }
+    }
     const startY = comp.y + 34;
     const stepY = 24;
     return {
@@ -163,6 +228,22 @@ function getPinPosition(
       y: startY + pin.index * stepY,
     };
   }
+  if (comp.type === 'dip_switch') {
+    const startY = comp.y + 34;
+    const stepY = 20;
+    return {
+      x: comp.x + size.w,
+      y: startY + pin.index * stepY,
+    };
+  }
+  if (comp.type === 'seven_segment') {
+    const startY = comp.y + 32;
+    const stepY = 18;
+    return {
+      x: comp.x,
+      y: startY + pin.index * stepY,
+    };
+  }
   return {
     x: pin.side === 'left' ? comp.x : comp.x + size.w,
     y: comp.y + size.h / 2,
@@ -192,15 +273,22 @@ export function VirtualLab({
   snapshot,
   selectedComponentIds,
   selectedWireId,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
   onSelectComponents,
   onSelectWire,
   onMoveComponent,
+  onMoveComponentCommit,
   onAddComponent,
   onAddWire,
+  onAddBulkWires,
   onDeleteWire,
   onDeleteComponent,
   onDeleteComponents,
   onToggleSwitch,
+  onToggleDipBit,
   onTriggerButton,
   onChangeHexValue,
   onSynthesizeSelection,
@@ -212,10 +300,25 @@ export function VirtualLab({
   const [marqueeMode, setMarqueeMode] = useState(false);
   const [synthTargetDevice, setSynthTargetDevice] = useState<DeviceId>(deviceId);
 
+  // Bulk bus auto-wiring modal state
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSrcCompId, setBulkSrcCompId] = useState('');
+  const [bulkSrcPinId, setBulkSrcPinId] = useState('');
+  const [bulkTgtCompId, setBulkTgtCompId] = useState('');
+  const [bulkTgtPinId, setBulkTgtPinId] = useState('');
+  const [bulkCount, setBulkCount] = useState(4);
+  const [bulkReverseTgt, setBulkReverseTgt] = useState(false);
+  const [bulkPrefix, setBulkPrefix] = useState('BUS');
+  const [bulkCreateBus, setBulkCreateBus] = useState(true);
+  const [bulkBusName, setBulkBusName] = useState('DATA_BUS');
+  const [bulkAddToAnalyzer, setBulkAddToAnalyzer] = useState(true);
+
   const [draggingComp, setDraggingComp] = useState<{
     id: string;
     offsetX: number;
     offsetY: number;
+    origX: number;
+    origY: number;
   } | null>(null);
 
   const [panning, setPanning] = useState<{
@@ -371,6 +474,12 @@ export function VirtualLab({
       }
       setMarqueeBox(null);
     }
+    if (draggingComp && onMoveComponentCommit) {
+      const moved = components.find((c) => c.id === draggingComp.id);
+      if (moved && (moved.x !== draggingComp.origX || moved.y !== draggingComp.origY)) {
+        onMoveComponentCommit(draggingComp.id, draggingComp.origX, draggingComp.origY);
+      }
+    }
     setDraggingComp(null);
     setPanning(null);
   };
@@ -418,9 +527,43 @@ export function VirtualLab({
     setWiringFrom(null);
   };
 
-  const buildOrthogonalPath = (x1: number, y1: number, x2: number, y2: number): string => {
-    const midX = Math.round((x1 + x2) / 2);
-    return `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+  const buildOrthogonalPath = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    side1?: ComponentPinDef['side'],
+    side2?: ComponentPinDef['side']
+  ): string => {
+    const hasVerticalPin =
+      side1 === 'top' || side1 === 'bottom' || side2 === 'top' || side2 === 'bottom';
+    if (!hasVerticalPin) {
+      const midX = Math.round((x1 + x2) / 2);
+      return `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+    }
+    const lead = 16;
+    const p1 =
+      side1 === 'top'
+        ? { x: x1, y: y1 - lead }
+        : side1 === 'bottom'
+          ? { x: x1, y: y1 + lead }
+          : side1 === 'left'
+            ? { x: x1 - lead, y: y1 }
+            : side1 === 'right'
+              ? { x: x1 + lead, y: y1 }
+              : { x: x1, y: y1 };
+    const p2 =
+      side2 === 'top'
+        ? { x: x2, y: y2 - lead }
+        : side2 === 'bottom'
+          ? { x: x2, y: y2 + lead }
+          : side2 === 'left'
+            ? { x: x2 - lead, y: y2 }
+            : side2 === 'right'
+              ? { x: x2 + lead, y: y2 }
+              : { x: x2, y: y2 };
+    const midX = Math.round((p1.x + p2.x) / 2);
+    return `M ${x1} ${y1} L ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y} L ${x2} ${y2}`;
   };
 
   const primarySelectedComp =
@@ -514,6 +657,72 @@ export function VirtualLab({
     >
       {/* Top-right floating canvas controls */}
       <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-[#111622]/95 border border-[#1e293b] rounded-md px-2 py-1 text-xs">
+        {(onUndo || onRedo) && (
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#1e293b]">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Zpět (Ctrl+Z)"
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-300 hover:text-white hover:bg-[#1e293b] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Zpět</span>
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Vpřed (Ctrl+Y / Ctrl+Shift+Z)"
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-300 hover:text-white hover:bg-[#1e293b] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>Vpřed</span>
+            </button>
+          </div>
+        )}
+
+        {onAddBulkWires && components.length >= 2 && (
+          <button
+            type="button"
+            onClick={() => {
+              const nonPowerComps = components.filter(
+                (c) => getComponentPins(c, deviceId, compiledModel).some((p) => p.direction !== 'power')
+              );
+              const defSrc =
+                nonPowerComps.find((c) => selectedSet.has(c.id)) ??
+                nonPowerComps.find((c) => c.type === 'hex_generator' || c.type === 'dip_switch') ??
+                nonPowerComps[0];
+              const defTgt =
+                nonPowerComps.find((c) => c.id !== defSrc?.id && c.type === 'gal_chip') ??
+                nonPowerComps.find((c) => c.id !== defSrc?.id) ??
+                defSrc;
+              if (defSrc) {
+                const sPins = getComponentPins(defSrc, deviceId, compiledModel).filter(
+                  (p) => p.direction !== 'power'
+                );
+                setBulkSrcCompId(defSrc.id);
+                setBulkSrcPinId(sPins[0]?.id ?? '');
+                const defaultCnt = Math.max(1, Math.min(8, sPins.length));
+                setBulkCount(defaultCnt);
+              }
+              if (defTgt) {
+                const tPins = getComponentPins(defTgt, deviceId, compiledModel).filter(
+                  (p) => p.direction !== 'power'
+                );
+                setBulkTgtCompId(defTgt.id);
+                setBulkTgtPinId(tPins[0]?.id ?? '');
+              }
+              setBulkOpen(true);
+            }}
+            title="Hromadné propojení sběrnice nebo více pinů najednou"
+            className="flex items-center gap-1 px-2 py-0.5 rounded border border-[#1e293b] bg-[#0b0e14] text-sky-300 hover:bg-[#1e293b] whitespace-nowrap shrink-0"
+          >
+            <Cable className="w-3.5 h-3.5" />
+            <span>Hromadné dráty</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setMarqueeMode((v) => !v)}
@@ -536,7 +745,10 @@ export function VirtualLab({
               className="bg-[#0b0e14] border border-[#1e293b] rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-200"
             >
               <option value="GAL16V8D">GAL16V8</option>
+              <option value="GAL20V8D">GAL20V8</option>
               <option value="GAL22V10D">GAL22V10</option>
+              <option value="ATF1504AS">ATF1504AS</option>
+              <option value="ATF1508AS">ATF1508AS</option>
             </select>
             <button
               type="button"
@@ -683,7 +895,14 @@ export function VirtualLab({
                         ? '#38bdf8'
                         : '#2f6f4e';
 
-            const pathD = buildOrthogonalPath(pFrom.x, pFrom.y, pTo.x, pTo.y);
+            const pathD = buildOrthogonalPath(
+              pFrom.x,
+              pFrom.y,
+              pTo.x,
+              pTo.y,
+              pFrom.pin.side,
+              pTo.pin.side
+            );
             const labelX = (pFrom.x + pTo.x) / 2;
             const labelY = (pFrom.y + pTo.y) / 2 - 6;
 
@@ -791,6 +1010,8 @@ export function VirtualLab({
                     id: comp.id,
                     offsetX: world.x - comp.x,
                     offsetY: world.y - comp.y,
+                    origX: comp.x,
+                    origY: comp.y,
                   });
                 }}
                 className="cursor-move"
@@ -799,6 +1020,18 @@ export function VirtualLab({
                 {comp.type === 'gal_chip' ? (() => {
                   const eff = getEffectiveGalConfig(comp, deviceId, compiledModel);
                   const chipProfile = getDeviceProfile(eff.deviceId);
+                  const isPlcc =
+                    chipProfile.packageType === 'PLCC44' || chipProfile.packageType === 'PLCC84';
+                  const buriedCount =
+                    eff.compiledModel?.olmcs.filter((o) => o.isBuriedNode && o.signalName).length ?? 0;
+                  const shortChipTitle =
+                    chipProfile.id === 'GAL16V8D'
+                      ? 'GAL16V8'
+                      : chipProfile.id === 'GAL20V8D'
+                        ? 'GAL20V8'
+                        : chipProfile.id === 'GAL22V10D'
+                          ? 'GAL22V10'
+                          : chipProfile.id;
                   return (
                     <g>
                       <rect
@@ -806,20 +1039,37 @@ export function VirtualLab({
                         y={comp.y}
                         width={size.w}
                         height={size.h}
-                        rx={8}
+                        rx={isPlcc ? 6 : 8}
                         fill="#121826"
                         stroke={isSelected ? '#38bdf8' : '#2d3a54'}
                         strokeWidth={isSelected ? 2 : 1.5}
                       />
-                      <path
-                        d={`M ${comp.x + size.w / 2 - 14} ${comp.y} A 14 14 0 0 0 ${comp.x + size.w / 2 + 14} ${comp.y}`}
-                        fill="#090d14"
-                        stroke="#2d3a54"
-                        strokeWidth={1.5}
-                      />
+                      {isPlcc ? (
+                        <>
+                          <polygon
+                            points={`${comp.x},${comp.y + 18} ${comp.x + 18},${comp.y} ${comp.x},${comp.y}`}
+                            fill="#090d14"
+                            stroke="#2d3a54"
+                            strokeWidth={1.2}
+                          />
+                          <circle
+                            cx={comp.x + size.w / 2}
+                            cy={comp.y + 12}
+                            r={3}
+                            fill="#f59e0b"
+                          />
+                        </>
+                      ) : (
+                        <path
+                          d={`M ${comp.x + size.w / 2 - 14} ${comp.y} A 14 14 0 0 0 ${comp.x + size.w / 2 + 14} ${comp.y}`}
+                          fill="#090d14"
+                          stroke="#2d3a54"
+                          strokeWidth={1.5}
+                        />
+                      )}
                       <text
                         x={comp.x + size.w / 2}
-                        y={comp.y + size.h / 2 - 16}
+                        y={comp.y + size.h / 2 - 18}
                         textAnchor="middle"
                         fill="#94a3b8"
                         fontSize={10}
@@ -832,10 +1082,10 @@ export function VirtualLab({
                         y={comp.y + size.h / 2 + 2}
                         textAnchor="middle"
                         fill="#f1f5f9"
-                        fontSize={16}
+                        fontSize={isPlcc ? 18 : 16}
                         fontWeight={700}
                       >
-                        {chipProfile.id === 'GAL16V8D' ? 'GAL16V8' : 'GAL22V10'}
+                        {shortChipTitle}
                       </text>
                       <text
                         x={comp.x + size.w / 2}
@@ -846,6 +1096,7 @@ export function VirtualLab({
                         className="font-mono"
                       >
                         {chipProfile.packageType}
+                        {chipProfile.isCpld ? ` · ${chipProfile.olmcs.length} MC` : ''}
                       </text>
                       <text
                         x={comp.x + size.w / 2}
@@ -857,10 +1108,14 @@ export function VirtualLab({
                       >
                         {eff.compiledModel
                           ? eff.compiledModel.origin === 'imported-jedec'
-                            ? 'JEDEC LOADED'
+                            ? eff.compiledModel.isOrientational
+                              ? 'JEDEC ORIENT.'
+                              : 'JEDEC LOADED'
                             : eff.compiledModel.globalMode
                               ? eff.compiledModel.globalMode.toUpperCase()
-                              : 'COMPILED'
+                              : chipProfile.isCpld
+                                ? `CPLD OK${buriedCount > 0 ? ` · ${buriedCount} NODE` : ''}`
+                                : 'COMPILED'
                           : 'NEZKOMPILOVÁNO'}
                       </text>
                     </g>
@@ -1454,6 +1709,175 @@ export function VirtualLab({
                   );
                 })()}
 
+                {comp.type === 'dip_switch' && (() => {
+                  const cfg = getDipSwitchConfig(comp.props);
+                  return (
+                    <g>
+                      <text
+                        x={comp.x + size.w - 10}
+                        y={comp.y + 17}
+                        textAnchor="end"
+                        fill="#64748b"
+                        fontSize={9.5}
+                        className="font-mono"
+                      >
+                        {cfg.width}-bit DIP
+                      </text>
+                      {cfg.values.map((bitVal, i) => {
+                        const rowY = comp.y + 34 + i * 20;
+                        const isHigh = bitVal === '1';
+                        return (
+                          <g
+                            key={`dip_${i}`}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextBit: '0' | '1' = isHigh ? '0' : '1';
+                              if (onToggleDipBit) onToggleDipBit(comp.id, i, nextBit);
+                            }}
+                            className="cursor-pointer"
+                          >
+                            <rect
+                              x={comp.x + 10}
+                              y={rowY - 7}
+                              width={42}
+                              height={14}
+                              rx={2.5}
+                              fill={isHigh ? '#14532d' : '#0f172a'}
+                              stroke={isHigh ? '#22c55e' : '#334155'}
+                              strokeWidth={1.1}
+                            />
+                            <rect
+                              x={isHigh ? comp.x + 33 : comp.x + 12}
+                              y={rowY - 5}
+                              width={17}
+                              height={10}
+                              rx={1.5}
+                              fill={isHigh ? '#4ade80' : '#64748b'}
+                            />
+                            <text
+                              x={comp.x + 60}
+                              y={rowY + 3.5}
+                              fill={isHigh ? '#4ade80' : '#94a3b8'}
+                              fontSize={10}
+                              fontWeight={600}
+                              className="font-mono"
+                            >
+                              {bitVal}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
+
+                {comp.type === 'seven_segment' && (() => {
+                  const cfg = getSevenSegmentConfig(comp.props);
+                  const activeLevel = cfg.polarity === 'anode' ? '0' : '1';
+                  const onCol =
+                    cfg.color === 'green'
+                      ? '#22c55e'
+                      : cfg.color === 'amber'
+                        ? '#f59e0b'
+                        : cfg.color === 'cyan'
+                          ? '#38bdf8'
+                          : '#ef4444';
+                  const segIsOn = (pinId: string) =>
+                    (snapshot?.pinStates[`${comp.id}:${pinId}`] ?? 'X') === activeLevel;
+                  const segIsUnk = (pinId: string) =>
+                    (snapshot?.pinStates[`${comp.id}:${pinId}`] ?? 'X') === 'X';
+                  const segFill = (pinId: string) =>
+                    segIsOn(pinId) ? onCol : '#1a2234';
+                  const segStroke = (pinId: string) =>
+                    segIsOn(pinId) ? onCol : segIsUnk(pinId) ? '#f59e0b55' : '#263248';
+
+                  const bx = comp.x + 48;
+                  const by = comp.y + 30;
+                  return (
+                    <g>
+                      <text
+                        x={comp.x + size.w - 10}
+                        y={comp.y + 17}
+                        textAnchor="end"
+                        fill="#64748b"
+                        fontSize={9.5}
+                        className="font-mono"
+                      >
+                        {cfg.polarity === 'anode' ? 'CA' : 'CC'}
+                      </text>
+                      <rect
+                        x={bx}
+                        y={by}
+                        width={88}
+                        height={128}
+                        rx={5}
+                        fill="#090d14"
+                        stroke="#263248"
+                        strokeWidth={1.2}
+                      />
+                      {/* Segment A */}
+                      <polygon
+                        points={`${bx + 22},${by + 14} ${bx + 62},${by + 14} ${bx + 56},${by + 22} ${bx + 28},${by + 22}`}
+                        fill={segFill('A')}
+                        stroke={segStroke('A')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment B */}
+                      <polygon
+                        points={`${bx + 64},${by + 16} ${bx + 68},${by + 22} ${bx + 65},${by + 58} ${bx + 58},${by + 53} ${bx + 60},${by + 23}`}
+                        fill={segFill('B')}
+                        stroke={segStroke('B')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment C */}
+                      <polygon
+                        points={`${bx + 58},${by + 69} ${bx + 64},${by + 64} ${bx + 61},${by + 102} ${bx + 56},${by + 107} ${bx + 53},${by + 99}`}
+                        fill={segFill('C')}
+                        stroke={segStroke('C')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment D */}
+                      <polygon
+                        points={`${bx + 18},${by + 101} ${bx + 52},${by + 101} ${bx + 56},${by + 109} ${bx + 12},${by + 109}`}
+                        fill={segFill('D')}
+                        stroke={segStroke('D')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment E */}
+                      <polygon
+                        points={`${bx + 14},${by + 64} ${bx + 21},${by + 69} ${bx + 18},${by + 99} ${bx + 11},${by + 107} ${bx + 9},${by + 101}`}
+                        fill={segFill('E')}
+                        stroke={segStroke('E')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment F */}
+                      <polygon
+                        points={`${bx + 19},${by + 16} ${bx + 26},${by + 23} ${bx + 23},${by + 53} ${bx + 15},${by + 58} ${bx + 14},${by + 22}`}
+                        fill={segFill('F')}
+                        stroke={segStroke('F')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Segment G */}
+                      <polygon
+                        points={`${bx + 20},${by + 58} ${bx + 57},${by + 58} ${bx + 61},${by + 62} ${bx + 56},${by + 66} ${bx + 19},${by + 66} ${bx + 15},${by + 62}`}
+                        fill={segFill('G')}
+                        stroke={segStroke('G')}
+                        strokeWidth={0.8}
+                      />
+                      {/* Decimal Point DP */}
+                      <circle
+                        cx={bx + 75}
+                        cy={by + 105}
+                        r={4.5}
+                        fill={segFill('DP')}
+                        stroke={segStroke('DP')}
+                        strokeWidth={0.8}
+                      />
+                    </g>
+                  );
+                })()}
+
                 {comp.type === 'hex_display' && (() => {
                   const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
                   let acc = 0;
@@ -1498,6 +1922,18 @@ export function VirtualLab({
                   const isPower = pin.direction === 'power';
                   const isSource =
                     wiringFrom?.componentId === comp.id && wiringFrom?.pinId === pin.id;
+                  const isVertical = pin.side === 'top' || pin.side === 'bottom';
+                  const plccCompact =
+                    comp.type === 'gal_chip' &&
+                    (size.w >= 380);
+                  const leadCoords =
+                    pin.side === 'top'
+                      ? { x1: pos.x, y1: pos.y - 10, x2: pos.x, y2: pos.y }
+                      : pin.side === 'bottom'
+                        ? { x1: pos.x, y1: pos.y, x2: pos.x, y2: pos.y + 10 }
+                        : pin.side === 'left'
+                          ? { x1: pos.x - 10, y1: pos.y, x2: pos.x, y2: pos.y }
+                          : { x1: pos.x, y1: pos.y, x2: pos.x + 10, y2: pos.y };
 
                   return (
                     <g
@@ -1506,10 +1942,10 @@ export function VirtualLab({
                       className={isPower ? 'cursor-not-allowed' : 'cursor-crosshair'}
                     >
                       <line
-                        x1={pin.side === 'left' ? pos.x - 10 : pos.x}
-                        y1={pos.y}
-                        x2={pin.side === 'left' ? pos.x : pos.x + 10}
-                        y2={pos.y}
+                        x1={leadCoords.x1}
+                        y1={leadCoords.y1}
+                        x2={leadCoords.x2}
+                        y2={leadCoords.y2}
                         stroke={isPower ? '#475569' : stateColor(val)}
                         strokeWidth={2}
                       />
@@ -1522,30 +1958,60 @@ export function VirtualLab({
                         strokeWidth={1}
                       />
                       {isDipIc ? (
-                        <>
-                          <text
-                            x={pin.side === 'left' ? pos.x + 10 : pos.x - 10}
-                            y={pos.y + 3.5}
-                            textAnchor={pin.side === 'left' ? 'start' : 'end'}
-                            fill={isPower ? '#64748b' : '#cbd5e1'}
-                            fontSize={10}
-                            className="font-mono"
-                          >
-                            {pin.id} {pin.label}
-                          </text>
-                          {!isPower && (
+                        isVertical ? (
+                          <>
                             <text
-                              x={pin.side === 'left' ? pos.x - 16 : pos.x + 16}
-                              y={pos.y + 3.5}
-                              textAnchor={pin.side === 'left' ? 'end' : 'start'}
-                              fill={stateColor(val)}
-                              fontSize={9.5}
+                              x={pos.x + 3}
+                              y={pin.side === 'top' ? pos.y + 10 : pos.y - 10}
+                              transform={`rotate(-90 ${pos.x + 3} ${
+                                pin.side === 'top' ? pos.y + 10 : pos.y - 10
+                              })`}
+                              textAnchor={pin.side === 'top' ? 'end' : 'start'}
+                              fill={isPower ? '#64748b' : '#cbd5e1'}
+                              fontSize={plccCompact ? 8.5 : 9.5}
                               className="font-mono"
                             >
-                              {val ?? 'X'}
+                              {pin.id} {pin.label}
                             </text>
-                          )}
-                        </>
+                            {!isPower && (
+                              <text
+                                x={pos.x}
+                                y={pin.side === 'top' ? pos.y - 14 : pos.y + 21}
+                                textAnchor="middle"
+                                fill={stateColor(val)}
+                                fontSize={8.5}
+                                className="font-mono"
+                              >
+                                {val ?? 'X'}
+                              </text>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <text
+                              x={pin.side === 'left' ? pos.x + 10 : pos.x - 10}
+                              y={pos.y + 3.5}
+                              textAnchor={pin.side === 'left' ? 'start' : 'end'}
+                              fill={isPower ? '#64748b' : '#cbd5e1'}
+                              fontSize={plccCompact ? 8.5 : 10}
+                              className="font-mono"
+                            >
+                              {pin.id} {pin.label}
+                            </text>
+                            {!isPower && (
+                              <text
+                                x={pin.side === 'left' ? pos.x - 15 : pos.x + 15}
+                                y={pos.y + 3.5}
+                                textAnchor={pin.side === 'left' ? 'end' : 'start'}
+                                fill={stateColor(val)}
+                                fontSize={9}
+                                className="font-mono"
+                              >
+                                {val ?? 'X'}
+                              </text>
+                            )}
+                          </>
+                        )
                       ) : !isGate ? (
                         <text
                           x={pin.side === 'left' ? pos.x + 8 : pos.x - 8}
@@ -1566,6 +2032,284 @@ export function VirtualLab({
           })}
         </g>
       </svg>
+
+      {/* BULK BUS AUTO-WIRING MODAL */}
+      {bulkOpen && onAddBulkWires && (() => {
+        const srcComp = components.find((c) => c.id === bulkSrcCompId) ?? components[0];
+        const tgtComp = components.find((c) => c.id === bulkTgtCompId) ?? components[0];
+        const srcPins = srcComp
+          ? getComponentPins(srcComp, deviceId, compiledModel).filter((p) => p.direction !== 'power')
+          : [];
+        const tgtPins = tgtComp
+          ? getComponentPins(tgtComp, deviceId, compiledModel).filter((p) => p.direction !== 'power')
+          : [];
+
+        const srcStartIdx = Math.max(
+          0,
+          srcPins.findIndex((p) => p.id === bulkSrcPinId)
+        );
+        const tgtStartIdx = Math.max(
+          0,
+          tgtPins.findIndex((p) => p.id === bulkTgtPinId)
+        );
+
+        const maxPossible = Math.max(
+          0,
+          Math.min(srcPins.length - srcStartIdx, tgtPins.length - tgtStartIdx)
+        );
+        const effCount = Math.max(0, Math.min(bulkCount, maxPossible));
+        const srcSlice = srcPins.slice(srcStartIdx, srcStartIdx + effCount);
+        const tgtSliceRaw = tgtPins.slice(tgtStartIdx, tgtStartIdx + effCount);
+        const tgtSlice = bulkReverseTgt ? [...tgtSliceRaw].reverse() : tgtSliceRaw;
+
+        const cleanPrefix = (bulkPrefix.trim() || 'NET').replace(/[^A-Za-z0-9_]/g, '_');
+
+        const rawNums = srcSlice.map((sp) => {
+          const m = sp.label.match(/(\d+)$/) ?? sp.id.match(/(\d+)$/);
+          return m ? Number(m[1]) : null;
+        });
+        const validZeroBased =
+          rawNums.every((n): n is number => n !== null) &&
+          new Set(rawNums).size === srcSlice.length &&
+          Math.min(...rawNums) === 0;
+
+        const previewPairs = srcSlice.map((sp, i) => {
+          const tp = tgtSlice[i];
+          const bitIdx = validZeroBased ? (rawNums[i] as number) : i;
+          return {
+            fromPin: sp,
+            toPin: tp,
+            bitIndex: bitIdx,
+            wireName: `${cleanPrefix}${bitIdx}`,
+          };
+        });
+
+        const sameCompSamePin =
+          srcComp && tgtComp && srcComp.id === tgtComp.id && bulkSrcPinId === bulkTgtPinId;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+            <div className="w-full max-w-xl bg-[#111622] border border-[#2d3a54] rounded-lg p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Cable className="w-4 h-4 text-sky-400" />
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Hromadné propojení pinů (sběrnice)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBulkOpen(false)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-[#1e293b]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-400">Zdrojová součástka</span>
+                  <select
+                    value={srcComp?.id ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setBulkSrcCompId(nextId);
+                      const c = components.find((item) => item.id === nextId);
+                      const pins = c
+                        ? getComponentPins(c, deviceId, compiledModel).filter(
+                            (p) => p.direction !== 'power'
+                          )
+                        : [];
+                      setBulkSrcPinId(pins[0]?.id ?? '');
+                    }}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200"
+                  >
+                    {components.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} ({c.type})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-400">Počáteční zdrojový pin</span>
+                  <select
+                    value={srcPins[srcStartIdx]?.id ?? ''}
+                    onChange={(e) => setBulkSrcPinId(e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200"
+                  >
+                    {srcPins.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.id} · {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-400">Cílová součástka</span>
+                  <select
+                    value={tgtComp?.id ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setBulkTgtCompId(nextId);
+                      const c = components.find((item) => item.id === nextId);
+                      const pins = c
+                        ? getComponentPins(c, deviceId, compiledModel).filter(
+                            (p) => p.direction !== 'power'
+                          )
+                        : [];
+                      setBulkTgtPinId(pins[0]?.id ?? '');
+                    }}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200"
+                  >
+                    {components.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} ({c.type})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-400">Počáteční cílový pin</span>
+                  <select
+                    value={tgtPins[tgtStartIdx]?.id ?? ''}
+                    onChange={(e) => setBulkTgtPinId(e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200"
+                  >
+                    {tgtPins.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.id} · {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 items-end">
+                <label className="space-y-1">
+                  <span className="text-slate-400">Počet vodičů (max {maxPossible})</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, maxPossible)}
+                    value={bulkCount}
+                    onChange={(e) => setBulkCount(Math.max(1, Math.min(16, Number(e.target.value) || 1)))}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200 tabular-nums"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-400">Prefix signálů</span>
+                  <input
+                    type="text"
+                    value={bulkPrefix}
+                    onChange={(e) => setBulkPrefix(e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1.5 font-mono text-slate-200"
+                  />
+                </label>
+
+                <label className="flex items-center gap-2 py-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkReverseTgt}
+                    onChange={(e) => setBulkReverseTgt(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span>Obrátit cílové piny</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 items-center bg-[#0b0e14] border border-[#1e293b] rounded p-2.5">
+                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkCreateBus}
+                    onChange={(e) => setBulkCreateBus(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span>Vytvořit sběrnici (Bus)</span>
+                </label>
+                {bulkCreateBus && (
+                  <input
+                    type="text"
+                    value={bulkBusName}
+                    onChange={(e) => setBulkBusName(e.target.value)}
+                    placeholder="Název sběrnice"
+                    className="bg-[#111622] border border-[#1e293b] rounded px-2 py-1 font-mono text-slate-200"
+                  />
+                )}
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={bulkAddToAnalyzer}
+                    onChange={(e) => setBulkAddToAnalyzer(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span>Přidat do Logic Analyzeru</span>
+                </label>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] text-slate-400">
+                  Náhled propojení ({previewPairs.length} vodičů):
+                </div>
+                <div className="max-h-36 overflow-y-auto bg-[#0b0e14] border border-[#1e293b] rounded p-2 font-mono text-[11px] space-y-0.5 tabular-nums">
+                  {previewPairs.length === 0 ? (
+                    <div className="text-slate-500">Nedostatečný počet dostupných pinů od zvolené pozice.</div>
+                  ) : (
+                    previewPairs.map((pair, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-slate-300">
+                        <span>
+                          {srcComp?.label}.{pair.fromPin.label} ({pair.fromPin.id})
+                        </span>
+                        <span className="text-sky-400">── {pair.wireName} ──▶</span>
+                        <span>
+                          {tgtComp?.label}.{pair.toPin.label} ({pair.toPin.id})
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBulkOpen(false)}
+                  className="px-3 py-1.5 rounded border border-[#1e293b] text-slate-300 hover:bg-[#1e293b]"
+                >
+                  Zrušit
+                </button>
+                <button
+                  type="button"
+                  disabled={previewPairs.length === 0 || Boolean(sameCompSamePin)}
+                  onClick={() => {
+                    if (!srcComp || !tgtComp || previewPairs.length === 0) return;
+                    onAddBulkWires({
+                      pairs: previewPairs.map((p) => ({
+                        from: { componentId: srcComp.id, pinId: p.fromPin.id },
+                        to: { componentId: tgtComp.id, pinId: p.toPin.id },
+                        wireName: p.wireName,
+                        bitIndex: p.bitIndex,
+                      })),
+                      createBus: bulkCreateBus,
+                      busName: bulkBusName.trim().replace(/\s+/g, '_') || 'DATA_BUS',
+                      addToAnalyzer: bulkAddToAnalyzer,
+                    });
+                    setBulkOpen(false);
+                  }}
+                  className="px-4 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-medium"
+                >
+                  Propojit ({previewPairs.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import type {
   CompiledGalModel,
   DeviceId,
   LogicValue,
+  ProjectData,
   SimulationMode,
   SimulationSnapshot,
   TestAssertion,
@@ -98,6 +99,9 @@ export class SimulationClient {
       case 'setSwitch':
         this.fallbackEngine.setSwitchValue(req.componentId, req.value);
         break;
+      case 'setDipBit':
+        this.fallbackEngine.setDipSwitchBit(req.componentId, req.bitIndex, req.value);
+        break;
       case 'setHex':
         this.fallbackEngine.setHexGeneratorValue(req.componentId, req.hexStr);
         break;
@@ -115,6 +119,7 @@ export class SimulationClient {
 
   public init(params: {
     deviceId: DeviceId;
+    speedGrade?: ProjectData['speedGrade'];
     compiledModel: CompiledGalModel | null;
     components: VirtualComponent[];
     wires: Wire[];
@@ -156,6 +161,9 @@ export class SimulationClient {
   }
   public setSwitch(componentId: string, value: LogicValue): Promise<WorkerResponse> {
     return this.send({ type: 'setSwitch', componentId, value });
+  }
+  public setDipBit(componentId: string, bitIndex: number, value: '0' | '1'): Promise<WorkerResponse> {
+    return this.send({ type: 'setDipBit', componentId, bitIndex, value });
   }
   public setHex(componentId: string, hexStr: string): Promise<WorkerResponse> {
     return this.send({ type: 'setHex', componentId, hexStr });

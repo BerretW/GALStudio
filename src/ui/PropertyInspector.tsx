@@ -3,11 +3,13 @@ import { getIc74xxProfile, IC_74XX_PROFILES } from '../core/devices/ic74xx';
 import { getDeviceProfile } from '../core/devices/profiles';
 import {
   clampWidth,
+  getDipSwitchConfig,
   getHexCoarseStep,
   getLedBarConfig,
+  getSevenSegmentConfig,
   stepHexValue,
 } from '../core/sim/components';
-import { parseJedecText, buildCompiledModelFromJedec } from '../core/jedec/jedec';
+import { parseJedecText, buildCompiledModelFromJedec, decompileJedecToCupl } from '../core/jedec/jedec';
 import type {
   BusDefinition,
   CompilationOutput,
@@ -19,6 +21,7 @@ import type {
 
 interface PropertyInspectorProps {
   deviceId: DeviceId;
+  speedGrade?: string;
   compilation: CompilationOutput | null;
   selectedComponent: VirtualComponent | null;
   selectedWire: Wire | null;
@@ -28,10 +31,12 @@ interface PropertyInspectorProps {
   onAssignWireToBus: (wireName: string, busName: string, bitIndex: number) => void;
   onSwitchProjectDevice?: (target: DeviceId) => void;
   onChangeHexValue?: (compId: string, hexStr: string) => void;
+  onToggleDipBit?: (compId: string, bitIndex: number, val: '0' | '1') => void;
 }
 
 export function PropertyInspector({
   deviceId,
+  speedGrade,
   compilation,
   selectedComponent,
   selectedWire,
@@ -41,8 +46,9 @@ export function PropertyInspector({
   onAssignWireToBus,
   onSwitchProjectDevice,
   onChangeHexValue,
+  onToggleDipBit,
 }: PropertyInspectorProps) {
-  const profile = getDeviceProfile(deviceId);
+  const profile = getDeviceProfile(deviceId, speedGrade);
 
   const updateProp = (key: string, value: unknown) => {
     if (!selectedComponent) return;
@@ -153,14 +159,24 @@ export function PropertyInspector({
             const chipDev =
               customCupl !== null &&
               (selectedComponent.props.deviceId === 'GAL16V8D' ||
-                selectedComponent.props.deviceId === 'GAL22V10D')
+                selectedComponent.props.deviceId === 'GAL20V8D' ||
+                selectedComponent.props.deviceId === 'GAL22V10D' ||
+                selectedComponent.props.deviceId === 'ATF1504AS' ||
+                selectedComponent.props.deviceId === 'ATF1508AS')
                 ? (selectedComponent.props.deviceId as DeviceId)
                 : deviceId;
+            const chipProf = getDeviceProfile(chipDev);
+            const supportedGrades = chipProf.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25'];
+            const currentChipGrade = String(
+              selectedComponent.props.speedGrade ??
+                speedGrade ??
+                (chipProf.isCpld ? '-10' : '-15')
+            );
             return (
               <div className="space-y-2 pt-1 border-t border-[#141d2e]">
                 <label className="block space-y-1">
                   <span className="text-slate-400">
-                    {customCupl !== null ? 'Typ tohoto GAL čipu' : 'Obvod GAL projektu'}
+                    {customCupl !== null ? 'Typ tohoto PLD/CPLD čipu' : 'Obvod GAL / CPLD projektu'}
                   </span>
                   <select
                     value={chipDev}
@@ -186,12 +202,18 @@ export function PropertyInspector({
                     <option value="GAL16V8D">GAL16V8D (DIP20)</option>
                     <option value="GAL20V8D">GAL20V8D (DIP24)</option>
                     <option value="GAL22V10D">GAL22V10D (DIP24)</option>
+                    <option value="ATF1504AS">ATF1504AS (PLCC44 · 64 MC)</option>
+                    <option value="ATF1508AS">ATF1508AS (PLCC84 · 128 MC)</option>
                   </select>
                 </label>
                 <label className="block space-y-1">
                   <span className="text-slate-400">Rychlostní stupeň (Speed Grade)</span>
                   <select
-                    value={String(selectedComponent.props.speedGrade ?? '-15')}
+                    value={
+                      supportedGrades.includes(currentChipGrade as never)
+                        ? currentChipGrade
+                        : supportedGrades[0]
+                    }
                     onChange={(e) => {
                       const grade = e.target.value;
                       onUpdateComponent(selectedComponent.id, {
@@ -203,11 +225,21 @@ export function PropertyInspector({
                     }}
                     className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
                   >
-                    <option value="-5">-5 (5ns - Ultrafast)</option>
-                    <option value="-7">-7 (7.5ns - Fast)</option>
-                    <option value="-10">-10 (10ns - Medium)</option>
-                    <option value="-15">-15 (15ns - Standard)</option>
-                    <option value="-25">-25 (25ns - Slow)</option>
+                    {supportedGrades.includes('-5') && (
+                      <option value="-5">-5 (5ns - Ultrafast)</option>
+                    )}
+                    {supportedGrades.includes('-7') && (
+                      <option value="-7">-7 (7.5ns - Fast)</option>
+                    )}
+                    {supportedGrades.includes('-10') && (
+                      <option value="-10">-10 (10ns - Medium)</option>
+                    )}
+                    {supportedGrades.includes('-15') && (
+                      <option value="-15">-15 (15ns - Standard)</option>
+                    )}
+                    {supportedGrades.includes('-25') && (
+                      <option value="-25">-25 (25ns - Slow)</option>
+                    )}
                   </select>
                 </label>
 
@@ -244,7 +276,28 @@ export function PropertyInspector({
                     <button
                       type="button"
                       onClick={() => {
-                        const starter = `Name ${selectedComponent.label};\nDevice ${chipDev === 'GAL16V8D' ? 'g16v8' : 'g22v10'};\nPIN 2 = A;\nPIN 19 = Y;\nY = !A;\n`;
+                        const shortDev =
+                          chipDev === 'GAL16V8D'
+                            ? 'g16v8'
+                            : chipDev === 'GAL20V8D'
+                              ? 'g20v8'
+                              : chipDev === 'GAL22V10D'
+                                ? 'g22v10'
+                                : chipDev === 'ATF1504AS'
+                                  ? 'f1504as'
+                                  : 'f1508as';
+                        const inPin = chipDev === 'ATF1504AS' || chipDev === 'ATF1508AS' ? '4' : '2';
+                        const outPin =
+                          chipDev === 'GAL16V8D'
+                            ? '19'
+                            : chipDev === 'GAL20V8D'
+                              ? '22'
+                              : chipDev === 'GAL22V10D'
+                                ? '23'
+                                : chipDev === 'ATF1504AS'
+                                  ? '41'
+                                  : '80';
+                        const starter = `Name ${selectedComponent.label};\nDevice ${shortDev};\nPIN ${inPin} = A;\nPIN ${outPin} = Y;\nY = !A;\n`;
                         const res = compileCuplProject(starter, chipDev);
                         onUpdateComponent(selectedComponent.id, {
                           props: {
@@ -300,26 +353,49 @@ export function PropertyInspector({
                       />
                     </label>
                   </div>
-                  {selectedComponent.props.customJedecText ? (
-                    <div className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/50 rounded p-1.5 flex items-center justify-between">
-                      <span>Nahraný JEDEC aktivní ({String(selectedComponent.props.deviceId)})</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateComponent(selectedComponent.id, {
-                            props: {
-                              ...selectedComponent.props,
-                              customJedecText: undefined,
-                              compiledModel: undefined,
-                            },
-                          });
-                        }}
-                        className="text-slate-400 hover:text-slate-200 underline"
-                      >
-                        Odstranit
-                      </button>
-                    </div>
-                  ) : (
+                  {selectedComponent.props.customJedecText ? (() => {
+                    const jedStr = String(selectedComponent.props.customJedecText);
+                    const parsedJed = parseJedecText(jedStr);
+                    const decompPreview = parsedJed.jedec
+                      ? decompileJedecToCupl(
+                          parsedJed.jedec,
+                          selectedComponent.props.compiledModel as never,
+                          selectedComponent.label
+                        )
+                      : '';
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/50 rounded p-1.5 flex items-center justify-between">
+                          <span>Nahraný JEDEC aktivní ({String(selectedComponent.props.deviceId)})</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateComponent(selectedComponent.id, {
+                                props: {
+                                  ...selectedComponent.props,
+                                  customJedecText: undefined,
+                                  compiledModel: undefined,
+                                },
+                              });
+                            }}
+                            className="text-slate-400 hover:text-slate-200 underline"
+                          >
+                            Odstranit
+                          </button>
+                        </div>
+                        {decompPreview && (
+                          <details className="bg-[#0b0e14] border border-[#1e293b] rounded p-1.5">
+                            <summary className="cursor-pointer text-[10px] text-sky-300 font-medium">
+                              Dekompilované rovnice
+                            </summary>
+                            <pre className="mt-1.5 max-h-40 overflow-auto font-mono text-[10px] text-emerald-300/90 leading-snug">
+                              {decompPreview}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })() : (
                     <div className="text-[10px] text-slate-500">
                       Umožňuje nahrát vlastní JEDEC soubor přímo do tohoto obvodu.
                     </div>
@@ -723,6 +799,104 @@ export function PropertyInspector({
               </div>
             );
           })()}
+          {selectedComponent.type === 'dip_switch' && (() => {
+            const cfg = getDipSwitchConfig(selectedComponent.props);
+            return (
+              <div className="space-y-2.5">
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Počet přepínačů</span>
+                  <select
+                    value={cfg.width}
+                    onChange={(e) => {
+                      const nextW = clampWidth(Number(e.target.value), 1, 8);
+                      const nextVals = Array.from({ length: nextW }, (_, i) => cfg.values[i] ?? '0');
+                      const nextLbls = Array.from({ length: nextW }, (_, i) => cfg.labels[i] ?? `SW${i}`);
+                      onUpdateComponent(selectedComponent.id, {
+                        props: { ...selectedComponent.props, width: nextW, values: nextVals, labels: nextLbls },
+                      });
+                    }}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  >
+                    <option value={4}>4-bitový DIP</option>
+                    <option value={8}>8-bitový DIP</option>
+                  </select>
+                </label>
+                <div className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
+                  <span className="text-slate-400 block">Jednotlivé bity</span>
+                  {cfg.labels.map((lbl, i) => {
+                    const v = cfg.values[i];
+                    return (
+                      <div key={i} className="flex items-center gap-1.5">
+                        <span className="w-7 text-[10px] font-mono text-slate-500">D{i}</span>
+                        <input
+                          type="text"
+                          value={lbl}
+                          onChange={(e) => {
+                            const nextLbls = [...cfg.labels];
+                            nextLbls[i] = e.target.value;
+                            updateProp('labels', nextLbls);
+                          }}
+                          className="flex-1 min-w-0 bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-0.5 text-slate-200 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextBit: '0' | '1' = v === '1' ? '0' : '1';
+                            if (onToggleDipBit) {
+                              onToggleDipBit(selectedComponent.id, i, nextBit);
+                            } else {
+                              const nextVals = [...cfg.values];
+                              nextVals[i] = nextBit;
+                              updateProp('values', nextVals);
+                            }
+                          }}
+                          className={`w-8 py-0.5 rounded font-mono text-[11px] font-bold border ${
+                            v === '1'
+                              ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
+                              : 'bg-[#0b0e14] border-[#1e293b] text-slate-400'
+                          }`}
+                        >
+                          {v}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {selectedComponent.type === 'seven_segment' && (() => {
+            const cfg = getSevenSegmentConfig(selectedComponent.props);
+            return (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Typ zapojení</span>
+                  <select
+                    value={cfg.polarity}
+                    onChange={(e) => updateProp('polarity', e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  >
+                    <option value="cathode">Společná katoda (1=ON)</option>
+                    <option value="anode">Společná anoda (0=ON)</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Barva segmentů</span>
+                  <select
+                    value={cfg.color}
+                    onChange={(e) => updateProp('color', e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  >
+                    <option value="red">Červená</option>
+                    <option value="green">Zelená</option>
+                    <option value="amber">Oranžová</option>
+                    <option value="cyan">Modrá/Cyan</option>
+                  </select>
+                </label>
+              </div>
+            );
+          })()}
         </div>
       ) : selectedWire ? (
         <div className="p-3 space-y-3 border-b border-[#1e293b]">
@@ -817,8 +991,10 @@ export function PropertyInspector({
           <div className="flex justify-between">
             <span>Režim:</span>
             <span className="text-sky-400">
-              {compilation?.fitResult?.globalMode?.toUpperCase() ??
-                (deviceId === 'GAL22V10D' ? 'GAL22V10' : '—')}
+              {profile.isCpld
+                ? `CPLD (${profile.labCount} LAB × ${profile.macrocellsPerLab} MC)`
+                : compilation?.fitResult?.globalMode?.toUpperCase() ??
+                  (deviceId === 'GAL22V10D' ? 'GAL22V10' : '—')}
             </span>
           </div>
           {compilation?.fitResult && (
@@ -830,6 +1006,15 @@ export function PropertyInspector({
                   {compilation.fitResult.utilization.totalOlmcs}
                 </span>
               </div>
+              {compilation.fitResult.utilization.usedNodes !== undefined &&
+                compilation.fitResult.utilization.usedNodes > 0 && (
+                  <div className="flex justify-between">
+                    <span>Interní NODE:</span>
+                    <span className="text-sky-300">
+                      {compilation.fitResult.utilization.usedNodes}
+                    </span>
+                  </div>
+                )}
               <div className="flex justify-between">
                 <span>Produktové členy:</span>
                 <span className="text-emerald-400">
@@ -841,7 +1026,9 @@ export function PropertyInspector({
           )}
         </div>
         <div className="pt-2 border-t border-[#141d2e] text-[11px] text-amber-400/90 leading-snug">
-          Profil ověřen vůči datasheetu; fyzické ověření mapy pojistek proběhne v V1.1.
+          {profile.isCpld
+            ? 'Architektura LAB/MC a pinout PLCC odpovídají datasheetu; simulace běží ze syntetizovaných rovnic, JEDEC je orientační.'
+            : 'Profil ověřen vůči datasheetu; fyzické ověření mapy pojistek proběhne v V1.1.'}
         </div>
       </div>
     </div>

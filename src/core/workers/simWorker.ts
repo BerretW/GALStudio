@@ -4,6 +4,7 @@ import type {
   CompiledGalModel,
   DeviceId,
   LogicValue,
+  ProjectData,
   SimulationMode,
   SimulationSnapshot,
   TestAssertion,
@@ -18,6 +19,7 @@ export type WorkerRequest =
       type: 'init';
       payload: {
         deviceId: DeviceId;
+        speedGrade?: ProjectData['speedGrade'];
         compiledModel: CompiledGalModel | null;
         components: VirtualComponent[];
         wires: Wire[];
@@ -38,6 +40,7 @@ export type WorkerRequest =
   | { id: number; type: 'runUntilTime'; targetTimePs: number }
   | { id: number; type: 'runUntilCondition'; expression: string; maxCycles?: number }
   | { id: number; type: 'setSwitch'; componentId: string; value: LogicValue }
+  | { id: number; type: 'setDipBit'; componentId: string; bitIndex: number; value: '0' | '1' }
   | { id: number; type: 'setHex'; componentId: string; hexStr: string }
   | { id: number; type: 'triggerButton'; componentId: string };
 
@@ -95,6 +98,9 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     }
     case 'setSwitch':
       engine.setSwitchValue(msg.componentId, msg.value);
+      break;
+    case 'setDipBit':
+      engine.setDipSwitchBit(msg.componentId, msg.bitIndex, msg.value);
       break;
     case 'setHex':
       engine.setHexGeneratorValue(msg.componentId, msg.hexStr);

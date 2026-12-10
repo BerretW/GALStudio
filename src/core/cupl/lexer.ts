@@ -51,6 +51,8 @@ export function lexCupl(source: string): LexerResult {
   let line = 1;
   let col = 1;
 
+  let inHeaderStatement = false;
+
   const advance = (count = 1): string => {
     let out = '';
     for (let i = 0; i < count && idx < source.length; i++) {
@@ -216,6 +218,9 @@ export function lexCupl(source: string): LexerResult {
 
     if (singleMap[ch]) {
       advance();
+      if (singleMap[ch] === 'SEMI') {
+        inHeaderStatement = false;
+      }
       tokens.push({
         kind: singleMap[ch],
         lexeme: ch,
@@ -230,10 +235,18 @@ export function lexCupl(source: string): LexerResult {
       while (idx < source.length && /[0-9]/.test(peek())) {
         numStr += advance();
       }
-      // Check if immediately followed by letters (invalid identifier starting with digit)
+      // Check if immediately followed by letters (allowed inside header statements like Partno ATF1504AS-10JU44;)
       if (/[A-Za-z_]/.test(peek())) {
         while (idx < source.length && /[A-Za-z0-9_]/.test(peek())) {
           numStr += advance();
+        }
+        if (inHeaderStatement) {
+          tokens.push({
+            kind: 'IDENT',
+            lexeme: numStr,
+            location: { line: startLine, column: startCol, endLine: line, endColumn: col },
+          });
+          continue;
         }
         diagnostics.push({
           severity: 'error',
@@ -254,9 +267,13 @@ export function lexCupl(source: string): LexerResult {
 
     // Identifier
     if (/[A-Za-z_]/.test(ch)) {
+      const atStatementStart = tokens.length === 0 || tokens[tokens.length - 1].kind === 'SEMI';
       let ident = '';
       while (idx < source.length && /[A-Za-z0-9_]/.test(peek())) {
         ident += advance();
+      }
+      if (atStatementStart && isHeaderKeyword(ident)) {
+        inHeaderStatement = true;
       }
       tokens.push({
         kind: 'IDENT',

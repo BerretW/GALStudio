@@ -20,7 +20,18 @@ import {
   Download,
   ArrowUp,
   ArrowDown,
+  Magnet,
+  X,
 } from 'lucide-react';
+
+function formatFrequencyFromDeltaPs(deltaPs: number): string {
+  if (deltaPs <= 0) return '—';
+  const hz = 1e12 / deltaPs;
+  if (hz >= 1e9) return `${(hz / 1e9).toFixed(2)} GHz`;
+  if (hz >= 1e6) return `${(hz / 1e6).toFixed(3).replace(/\.?0+$/, '')} MHz`;
+  if (hz >= 1e3) return `${(hz / 1e3).toFixed(2).replace(/\.?0+$/, '')} kHz`;
+  return `${hz.toFixed(1).replace(/\.0$/, '')} Hz`;
+}
 
 interface LogicAnalyzerProps {
   snapshot: SimulationSnapshot | null;
@@ -59,6 +70,8 @@ export function LogicAnalyzer({
   const [autoFollow, setAutoFollow] = useState(true);
   const [cursorAPs, setCursorAPs] = useState<number | null>(null);
   const [cursorBPs, setCursorBPs] = useState<number | null>(null);
+  const [activeCursorMode, setActiveCursorMode] = useState<'A' | 'B'>('A');
+  const [edgeSnap, setEdgeSnap] = useState(true);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(
     channels[0]?.id ?? null
   );
@@ -359,27 +372,75 @@ export function LogicAnalyzer({
       }
     }
 
-    // Measurement Cursors A & B
+    // Measurement Cursors A & B + shaded span
+    if (cursorAPs !== null && cursorBPs !== null) {
+      const rawAx = timeToX(cursorAPs);
+      const rawBx = timeToX(cursorBPs);
+      const leftX = Math.max(LABEL_COL_W, Math.min(rawAx, rawBx));
+      const rightX = Math.min(width, Math.max(rawAx, rawBx));
+      if (rightX > leftX && rightX > LABEL_COL_W && leftX < width) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.fillRect(leftX, HEADER_H, rightX - leftX, height - HEADER_H);
+
+        const dimY = HEADER_H + 11;
+        if (rightX - leftX > 16) {
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(leftX, dimY);
+          ctx.lineTo(rightX, dimY);
+          ctx.moveTo(leftX, dimY - 4);
+          ctx.lineTo(leftX, dimY + 4);
+          ctx.moveTo(rightX, dimY - 4);
+          ctx.lineTo(rightX, dimY + 4);
+          ctx.stroke();
+
+          const dPs = Math.abs(cursorBPs - cursorAPs);
+          const dimText =
+            dPs > 0
+              ? `Δt ${formatTimePs(dPs)} · ${formatFrequencyFromDeltaPs(dPs)}`
+              : 'Δt 0 ps';
+          ctx.font = '10px "JetBrains Mono", monospace';
+          const textW = ctx.measureText(dimText).width;
+          if (rightX - leftX > textW + 14) {
+            const midX = (leftX + rightX) / 2;
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(midX - textW / 2 - 4, dimY - 7, textW + 8, 14);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.textAlign = 'center';
+            ctx.fillText(dimText, midX, dimY + 3.5);
+            ctx.textAlign = 'left';
+          }
+        }
+      }
+    }
+
     if (cursorAPs !== null && cursorAPs >= viewStartPs && cursorAPs <= viewStartPs + viewSpanPs) {
       const cx = timeToX(cursorAPs);
-      ctx.strokeStyle = '#f59e0b';
+      ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
       ctx.beginPath();
       ctx.moveTo(cx, 0);
       ctx.lineTo(cx, height);
       ctx.stroke();
-      ctx.fillStyle = '#f59e0b';
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.fillText('A', cx + 3, 12);
     }
     if (cursorBPs !== null && cursorBPs >= viewStartPs && cursorBPs <= viewStartPs + viewSpanPs) {
       const cx = timeToX(cursorBPs);
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
       ctx.beginPath();
       ctx.moveTo(cx, 0);
       ctx.lineTo(cx, height);
       ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.fillText('B', cx + 3, 12);
     }
 
@@ -393,17 +454,53 @@ export function LogicAnalyzer({
     ctx.stroke();
   }, [snapshot, visibleChannels, buses, viewStartPs, viewSpanPs, cursorAPs, cursorBPs]);
 
+  const snapTimeToNearestEdge = (rawPs: number, waveW: number): number => {
+    if (!edgeSnap || !snapshot) return rawPs;
+    const tolPs = Math.max(1, Math.round((12 / waveW) * viewSpanPs));
+    let bestTime = rawPs;
+    let bestDist = tolPs + 1;
+    const viewEndPs = viewStartPs + viewSpanPs;
+
+    const considerSignal = (sigName: string) => {
+      const trs = snapshot.history[sigName];
+      if (!trs) return;
+      for (const tr of trs) {
+        if (tr.timePs < viewStartPs - tolPs || tr.timePs > viewEndPs + tolPs) continue;
+        const dist = Math.abs(tr.timePs - rawPs);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestTime = tr.timePs;
+        }
+      }
+    };
+
+    for (const ch of visibleChannels) {
+      if (ch.kind === 'signal') {
+        considerSignal(ch.target);
+      } else {
+        const bus = buses.find((b) => b.name === ch.target);
+        if (bus) {
+          for (const m of bus.members) {
+            considerSignal(m.wireName);
+          }
+        }
+      }
+    }
+    return bestTime;
+  };
+
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = e.clientX - rect.left;
     if (x <= LABEL_COL_W) return;
     const waveW = Math.max(100, rect.width - LABEL_COL_W);
-    const clickedPs = Math.max(0, Math.round(viewStartPs + ((x - LABEL_COL_W) / waveW) * viewSpanPs));
-    if (e.shiftKey) {
-      setCursorBPs(clickedPs);
+    const rawPs = Math.max(0, Math.round(viewStartPs + ((x - LABEL_COL_W) / waveW) * viewSpanPs));
+    const snappedPs = snapTimeToNearestEdge(rawPs, waveW);
+    if (e.shiftKey || activeCursorMode === 'B') {
+      setCursorBPs(snappedPs);
     } else {
-      setCursorAPs(clickedPs);
+      setCursorAPs(snappedPs);
     }
   };
 
@@ -455,17 +552,75 @@ export function LogicAnalyzer({
           )}
         </div>
 
-        {/* Cursor Measurements */}
-        <div className="flex items-center gap-3 font-mono text-[11px] shrink-0">
-          <span className="text-amber-400 whitespace-nowrap">
+        {/* Cursor Measurements & Controls */}
+        <div className="flex items-center gap-2 font-mono text-[11px] shrink-0 tabular-nums">
+          <div className="flex items-center rounded border border-[#1e293b] bg-[#0b0e14] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setActiveCursorMode('A')}
+              title="Levý klik umístí kurzor A"
+              className={`px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
+                activeCursorMode === 'A'
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Kurzor A
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCursorMode('B')}
+              title="Levý klik umístí kurzor B (nebo kdykoli Shift+klik)"
+              className={`px-1.5 py-0.5 text-[10px] font-semibold border-l border-[#1e293b] whitespace-nowrap ${
+                activeCursorMode === 'B'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Kurzor B
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setEdgeSnap((v) => !v)}
+            title="Přichytávat kurzory k nejbližší hraně signálu"
+            className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] whitespace-nowrap ${
+              edgeSnap
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-[#161c2a] border-[#1e293b] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Magnet className="w-3 h-3" />
+            <span>Hrana</span>
+          </button>
+
+          <span className="text-sky-400 whitespace-nowrap">
             A: {cursorAPs !== null ? formatTimePs(cursorAPs) : '—'}
           </span>
-          <span className="text-sky-400 whitespace-nowrap">
-            B (Shift+klik): {cursorBPs !== null ? formatTimePs(cursorBPs) : '—'}
+          <span className="text-amber-400 whitespace-nowrap">
+            B: {cursorBPs !== null ? formatTimePs(cursorBPs) : '—'}
           </span>
           <span className="text-slate-200 whitespace-nowrap">
             Δt: {deltaPs !== null ? formatTimePs(deltaPs) : '—'}
           </span>
+          <span className="text-emerald-300 whitespace-nowrap">
+            f: {deltaPs !== null && deltaPs > 0 ? formatFrequencyFromDeltaPs(deltaPs) : '—'}
+          </span>
+
+          {(cursorAPs !== null || cursorBPs !== null) && (
+            <button
+              type="button"
+              onClick={() => {
+                setCursorAPs(null);
+                setCursorBPs(null);
+              }}
+              title="Skrýt měřicí kurzory"
+              className="p-0.5 rounded text-slate-400 hover:text-slate-100 hover:bg-[#1e293b]"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
 
         {/* Zoom & Edge & Export */}

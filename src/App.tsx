@@ -21,6 +21,8 @@ import { compareOriginalVsSynthesized } from './core/synth/comparator';
 import { synthesizeSubgraphToGal } from './core/synth/schematicSynth';
 import { SimulationClient, type SimulationSnapshot } from './core/workers/simClient';
 import type {
+  AnalyzerChannelConfig,
+  BusDefinition,
   CompilationOutput,
   ComparisonReport,
   CompiledGalModel,
@@ -35,7 +37,7 @@ import type {
   Wire,
 } from './core/types';
 import { CuplEditor } from './ui/CuplEditor';
-import { VirtualLab } from './ui/VirtualLab';
+import { VirtualLab, type BulkWireRequest } from './ui/VirtualLab';
 import { LogicAnalyzer } from './ui/LogicAnalyzer';
 import { PinoutView } from './ui/PinoutView';
 import { ResourceViewer } from './ui/ResourceViewer';
@@ -45,6 +47,7 @@ import { CompilationReportView } from './ui/CompilationReportView';
 import { ComparisonView } from './ui/ComparisonView';
 import { PropertyInspector } from './ui/PropertyInspector';
 import { ProjectExplorer } from './ui/ProjectExplorer';
+import { ProjectsMenu } from './ui/ProjectsMenu';
 import {
   Play,
   Pause,
@@ -69,6 +72,26 @@ type CenterTab =
 
 type BottomTab = 'analyzer' | 'diagnostics';
 
+interface SchematicSnapshot {
+  components: VirtualComponent[];
+  wires: Wire[];
+  buses: BusDefinition[];
+  analyzerChannels: AnalyzerChannelConfig[];
+  referenceClockId: string | null;
+}
+
+function captureSchematicSnapshot(proj: ProjectData): SchematicSnapshot {
+  return JSON.parse(
+    JSON.stringify({
+      components: proj.components,
+      wires: proj.wires,
+      buses: proj.buses,
+      analyzerChannels: proj.analyzerChannels,
+      referenceClockId: proj.referenceClockId,
+    })
+  );
+}
+
 interface PaletteEntry {
   key: string;
   type: VirtualComponentType;
@@ -82,12 +105,14 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteEntry[] }> = [
     title: 'Generátory a sondy',
     items: [
       { key: 'switch', type: 'switch', label: 'Přepínač (0/1/Z)', desc: 'Logický vstup' },
+      { key: 'dip_switch', type: 'dip_switch', label: 'DIP přepínač', desc: '4 / 8bit vstup' },
       { key: 'button', type: 'button', label: 'Tlačítko', desc: 'Časovaný impulz' },
       { key: 'clock', type: 'clock', label: 'Hodiny (CLK)', desc: 'Hz / kHz / MHz' },
       { key: 'hex_generator', type: 'hex_generator', label: 'HEX generátor', desc: '1–16 bitů + sekvence' },
       { key: 'binary_counter', type: 'binary_counter', label: 'Binární čítač', desc: 'CLK / EN / RST' },
       { key: 'led', type: 'led', label: 'LED indikátor', desc: 'Aktivní H / L' },
       { key: 'led_bar', type: 'led_bar', label: 'LED Bar', desc: '1–16 pojmenovaných LED' },
+      { key: 'seven_segment', type: 'seven_segment', label: '7-segmentovka', desc: 'Katoda / Anoda' },
       { key: 'hex_display', type: 'hex_display', label: 'HEX displej', desc: 'Hodnota sběrnice' },
       { key: 'logic_probe', type: 'logic_probe', label: 'Logická sonda', desc: '0 / 1 / Z / X' },
       { key: 'constant', type: 'constant', label: 'Konstanta 0/1', desc: 'Pevná úroveň' },
@@ -115,7 +140,7 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteEntry[] }> = [
         desc: `${ic.packageType} · ${ic.tPD_ps / 1000}ns`,
         extraProps: { icId: ic.id as Ic74xxId },
       }))),
-      { key: 'gal_chip', type: 'gal_chip', label: 'GAL Čip (V2)', desc: 'Další PLD obvod' },
+      { key: 'gal_chip', type: 'gal_chip', label: 'GAL / CPLD Čip', desc: 'Další PLD / CPLD obvod' },
     ],
   },
 ];
@@ -170,6 +195,7 @@ export default function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newProjName, setNewProjName] = useState('Muj_GAL_Projekt');
   const [newProjDevice, setNewProjDevice] = useState<DeviceId>('GAL22V10D');
+  const [newProjSpeedGrade, setNewProjSpeedGrade] = useState<NonNullable<ProjectData['speedGrade']>>('-15');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [deviceSwitchModal, setDeviceSwitchModal] = useState<{
     target: DeviceId;
@@ -178,6 +204,12 @@ export default function App() {
 
   const projectJsonInputRef = useRef<HTMLInputElement | null>(null);
   const cuplInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Schematic Undo / Redo stacks (max 50 steps)
+  const [undoHistory, setUndoHistory] = useState<{
+    past: SchematicSnapshot[];
+    future: SchematicSnapshot[];
+  }>({ past: [], future: [] });
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -224,6 +256,7 @@ export default function App() {
       if (!simClientRef.current) return;
       const res = await simClientRef.current.init({
         deviceId: proj.deviceId,
+        speedGrade: proj.speedGrade,
         compiledModel: model,
         components: proj.components,
         wires: proj.wires,
@@ -278,6 +311,7 @@ export default function App() {
     setSelectedWireId(null);
     setSynthesisResult(null);
     setComparisonReport(null);
+    setUndoHistory({ past: [], future: [] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProjectId]);
 
@@ -389,6 +423,106 @@ export default function App() {
     setIsDirty(true);
   }, []);
 
+  const pushUndoSnapshot = useCallback((baseProject: ProjectData) => {
+    const snap = captureSchematicSnapshot(baseProject);
+    setUndoHistory((prev) => ({
+      past: [...prev.past.slice(-49), snap],
+      future: [],
+    }));
+  }, []);
+
+  const pushExplicitUndoSnapshot = useCallback((snap: SchematicSnapshot) => {
+    setUndoHistory((prev) => ({
+      past: [...prev.past.slice(-49), snap],
+      future: [],
+    }));
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (!activeProject || undoHistory.past.length === 0) return;
+    const prevSnap = undoHistory.past[undoHistory.past.length - 1];
+    const currentSnap = captureSchematicSnapshot(activeProject);
+    setUndoHistory((prev) => ({
+      past: prev.past.slice(0, -1),
+      future: [currentSnap, ...prev.future].slice(0, 50),
+    }));
+    const nextProj: ProjectData = {
+      ...activeProject,
+      components: prevSnap.components,
+      wires: prevSnap.wires,
+      buses: prevSnap.buses,
+      analyzerChannels: prevSnap.analyzerChannels,
+      referenceClockId: prevSnap.referenceClockId,
+    };
+    const compIds = new Set(nextProj.components.map((c) => c.id));
+    setSelectedComponentIds((ids) => ids.filter((id) => compIds.has(id)));
+    setSelectedWireId((wid) =>
+      wid && nextProj.wires.some((w) => w.id === wid) ? wid : null
+    );
+    commitActiveEdit(nextProj);
+    initSimulator(nextProj, activeCompiledModel);
+  }, [activeProject, undoHistory.past, commitActiveEdit, initSimulator, activeCompiledModel]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeProject || undoHistory.future.length === 0) return;
+    const nextSnap = undoHistory.future[0];
+    const currentSnap = captureSchematicSnapshot(activeProject);
+    setUndoHistory((prev) => ({
+      past: [...prev.past.slice(-49), currentSnap],
+      future: prev.future.slice(1),
+    }));
+    const nextProj: ProjectData = {
+      ...activeProject,
+      components: nextSnap.components,
+      wires: nextSnap.wires,
+      buses: nextSnap.buses,
+      analyzerChannels: nextSnap.analyzerChannels,
+      referenceClockId: nextSnap.referenceClockId,
+    };
+    const compIds = new Set(nextProj.components.map((c) => c.id));
+    setSelectedComponentIds((ids) => ids.filter((id) => compIds.has(id)));
+    setSelectedWireId((wid) =>
+      wid && nextProj.wires.some((w) => w.id === wid) ? wid : null
+    );
+    commitActiveEdit(nextProj);
+    initSimulator(nextProj, activeCompiledModel);
+  }, [activeProject, undoHistory.future, commitActiveEdit, initSimulator, activeCompiledModel]);
+
+  // Global schematic Undo/Redo keyboard shortcuts (only outside text inputs and Monaco editor)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (centerTab === 'editor') return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el) {
+        const tag = el.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          el.isContentEditable ||
+          el.closest('.monaco-editor')
+        ) {
+          return;
+        }
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoHistory.past.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (undoHistory.future.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [centerTab, undoHistory.past.length, undoHistory.future.length, handleUndo, handleRedo]);
+
   const updateProject = (updater: (prev: ProjectData) => ProjectData) => {
     setActiveProject((prev) => (prev ? updater(prev) : prev));
     setIsDirty(true);
@@ -434,18 +568,34 @@ export default function App() {
       setDeviceSwitchModal({ target, issues: check.issues });
       return;
     }
+    const targetProf = getDeviceProfile(target);
+    const curGrade = activeProject.speedGrade ?? (targetProf.isCpld ? '-10' : '-15');
+    const nextGrade = targetProf.supportedSpeedGrades?.includes(curGrade as never)
+      ? curGrade
+      : targetProf.isCpld
+        ? '-10'
+        : '-15';
     const primaryGal = activeProject.components.find(
       (c) => c.type === 'gal_chip' && typeof c.props.cuplSource !== 'string'
     );
     const updated: ProjectData = {
       ...activeProject,
       deviceId: target,
+      speedGrade: nextGrade,
       cuplSource: updateCuplDeviceHeader(activeProject.cuplSource, target),
       components: activeProject.components.map((c) => {
         if (primaryGal && c.id === primaryGal.id) {
+          const shortTarget =
+            target === 'GAL16V8D'
+              ? 'GAL16V8'
+              : target === 'GAL20V8D'
+                ? 'GAL20V8'
+                : target === 'GAL22V10D'
+                  ? 'GAL22V10'
+                  : target;
           const updatedLabel = c.label
-            .replace(/GAL16V8D|GAL22V10D/g, target)
-            .replace(/GAL16V8|GAL22V10/g, target === 'GAL16V8D' ? 'GAL16V8' : 'GAL22V10');
+            .replace(/GAL16V8D|GAL20V8D|GAL22V10D|ATF1504AS|ATF1508AS/g, target)
+            .replace(/GAL16V8|GAL20V8|GAL22V10/g, shortTarget);
           return { ...c, label: updatedLabel, props: { ...c.props, deviceId: target } };
         }
         return c;
@@ -481,7 +631,11 @@ export default function App() {
   };
 
   const handleCreateProject = async () => {
-    const proj = createBlankProject(newProjName.trim() || 'Nový projekt', newProjDevice);
+    const proj = createBlankProject(
+      newProjName.trim() || 'Nový projekt',
+      newProjDevice,
+      newProjSpeedGrade
+    );
     await saveProject(proj);
     setProjects((prev) => [...prev, proj]);
     setActiveProject(proj);
@@ -541,7 +695,11 @@ export default function App() {
     };
     setActiveProject(updated);
     await initSimulator(updated, model);
-    showToast('JEDEC importován a připraven k přímé simulaci.');
+    showToast(
+      parsed.jedec.isOrientational
+        ? 'Orientační CPLD JEDEC importován a připraven k simulaci rovnic.'
+        : 'JEDEC importován a připraven k přímé simulaci.'
+    );
   };
 
   const handleSimStep = async (
@@ -642,8 +800,16 @@ export default function App() {
                         color: 'green',
                         labels: ['L0', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7'],
                       }
-                    : type === 'constant'
-                    ? { value: '1' }
+                    : type === 'dip_switch'
+                      ? {
+                          width: 4,
+                          values: ['0', '0', '0', '0'],
+                          labels: ['SW0', 'SW1', 'SW2', 'SW3'],
+                        }
+                      : type === 'seven_segment'
+                        ? { polarity: 'cathode', color: 'red' }
+                        : type === 'constant'
+                          ? { value: '1' }
                     : type === 'ic_74xx'
                       ? { icId: extraProps?.icId ?? '74HCT00' }
                       : type === 'gate_dff'
@@ -651,10 +817,35 @@ export default function App() {
                         : type.startsWith('gate_')
                           ? { tPD_ps: 8000 }
                           : type === 'gal_chip'
-                            ? {
-                                deviceId: activeProject.deviceId,
-                                cuplSource: `Name Extra_GAL;\nDevice ${activeProject.deviceId === 'GAL16V8D' ? 'g16v8' : 'g22v10'};\nPIN 2 = A;\nPIN 19 = Y;\nY = !A;\n`,
-                              }
+                            ? (() => {
+                                const d = activeProject.deviceId;
+                                const sd =
+                                  d === 'GAL16V8D'
+                                    ? 'g16v8'
+                                    : d === 'GAL20V8D'
+                                      ? 'g20v8'
+                                      : d === 'GAL22V10D'
+                                        ? 'g22v10'
+                                        : d === 'ATF1504AS'
+                                          ? 'f1504as'
+                                          : 'f1508as';
+                                const ip = d === 'ATF1504AS' || d === 'ATF1508AS' ? '4' : '2';
+                                const op =
+                                  d === 'GAL16V8D'
+                                    ? '19'
+                                    : d === 'GAL20V8D'
+                                      ? '22'
+                                      : d === 'GAL22V10D'
+                                        ? '23'
+                                        : d === 'ATF1504AS'
+                                          ? '41'
+                                          : '80';
+                                return {
+                                  deviceId: d,
+                                  speedGrade: activeProject.speedGrade ?? (d.startsWith('ATF15') ? '-10' : '-15'),
+                                  cuplSource: `Name Extra_PLD;\nDevice ${sd};\nPIN ${ip} = A;\nPIN ${op} = Y;\nY = !A;\n`,
+                                };
+                              })()
                             : {};
     if (type === 'gal_chip' && typeof defaultProps.cuplSource === 'string') {
       const res = compileCuplProject(defaultProps.cuplSource, activeProject.deviceId);
@@ -685,6 +876,7 @@ export default function App() {
           ? id
           : activeProject.referenceClockId,
     };
+    pushUndoSnapshot(activeProject);
     commitActiveEdit(updated);
     setSelectedComponentIds([id]);
     initSimulator(updated, activeCompiledModel);
@@ -764,25 +956,27 @@ export default function App() {
     }
 
     if (
-      synth.targetDeviceId === 'GAL16V8D' &&
-      synth.compilation.compiledModel.globalMode === 'registered' &&
-      !synth.boundaryPins.some((bp) => bp.pin === 11)
+      (synth.targetDeviceId === 'GAL16V8D' || synth.targetDeviceId === 'GAL20V8D') &&
+      synth.compilation.compiledModel.globalMode === 'registered'
     ) {
-      const oeConstId = `const_oe_${Date.now().toString(36)}`;
-      addedComps.push({
-        id: oeConstId,
-        type: 'constant',
-        label: 'OE_GND',
-        x: 100,
-        y: baseY + 120,
-        props: { value: '0' },
-      });
-      addedWires.push({
-        id: `sw_oe_${Date.now().toString(36)}`,
-        name: 'OE_GND',
-        from: { componentId: oeConstId, pinId: 'OUT' },
-        to: { componentId: galId, pinId: '11' },
-      });
+      const globalOePinStr = synth.targetDeviceId === 'GAL20V8D' ? '13' : '11';
+      if (!synth.boundaryPins.some((bp) => String(bp.pin) === globalOePinStr)) {
+        const oeConstId = `const_oe_${Date.now().toString(36)}`;
+        addedComps.push({
+          id: oeConstId,
+          type: 'constant',
+          label: 'OE_GND',
+          x: 100,
+          y: baseY + 120,
+          props: { value: '0' },
+        });
+        addedWires.push({
+          id: `sw_oe_${Date.now().toString(36)}`,
+          name: 'OE_GND',
+          from: { componentId: oeConstId, pinId: 'OUT' },
+          to: { componentId: galId, pinId: globalOePinStr },
+        });
+      }
     }
 
     const updated: ProjectData = {
@@ -790,6 +984,7 @@ export default function App() {
       components: [...activeProject.components, ...addedComps],
       wires: [...activeProject.wires, ...addedWires],
     };
+    pushUndoSnapshot(activeProject);
     commitActiveEdit(updated);
     setSelectedComponentIds([galId]);
     initSimulator(updated, activeCompiledModel);
@@ -836,8 +1031,110 @@ export default function App() {
             },
           ],
     };
+    pushUndoSnapshot(activeProject);
     commitActiveEdit(updated);
     initSimulator(updated, activeCompiledModel);
+  };
+
+  const handleAddBulkWires = (req: BulkWireRequest) => {
+    if (!activeProject || req.pairs.length === 0) return;
+    const existingEndpointKeys = new Set(
+      activeProject.wires.map(
+        (w) =>
+          `${w.from.componentId}:${w.from.pinId}->${w.to.componentId}:${w.to.pinId}`
+      )
+    );
+    const existingWireNames = new Set(activeProject.wires.map((w) => w.name));
+    const ts = Date.now().toString(36);
+    const newWires: Wire[] = [];
+    const busMembers: Array<{ wireName: string; bitIndex: number }> = [];
+
+    req.pairs.forEach((pair, idx) => {
+      const k1 = `${pair.from.componentId}:${pair.from.pinId}->${pair.to.componentId}:${pair.to.pinId}`;
+      const k2 = `${pair.to.componentId}:${pair.to.pinId}->${pair.from.componentId}:${pair.from.pinId}`;
+      if (existingEndpointKeys.has(k1) || existingEndpointKeys.has(k2)) return;
+
+      let candidateName = pair.wireName;
+      let suffix = 1;
+      while (existingWireNames.has(candidateName)) {
+        candidateName = `${pair.wireName}_${suffix++}`;
+      }
+      existingWireNames.add(candidateName);
+      existingEndpointKeys.add(k1);
+
+      newWires.push({
+        id: `wb_${ts}_${idx}`,
+        name: candidateName,
+        from: pair.from,
+        to: pair.to,
+      });
+      busMembers.push({ wireName: candidateName, bitIndex: pair.bitIndex });
+    });
+
+    if (newWires.length === 0) {
+      showToast('Všechna vybraná propojení již ve schématu existují.');
+      return;
+    }
+
+    let nextBuses = [...activeProject.buses];
+    if (req.createBus && req.busName) {
+      const existingBusIdx = nextBuses.findIndex((b) => b.name === req.busName);
+      if (existingBusIdx >= 0) {
+        const cur = nextBuses[existingBusIdx];
+        const merged = [...cur.members];
+        for (const bm of busMembers) {
+          if (!merged.some((m) => m.wireName === bm.wireName)) {
+            merged.push(bm);
+          }
+        }
+        nextBuses[existingBusIdx] = { ...cur, members: merged };
+      } else {
+        nextBuses.push({
+          id: `bus_${ts}`,
+          name: req.busName,
+          radix: 'hex',
+          members: busMembers,
+        });
+      }
+    }
+
+    let nextChannels = [...activeProject.analyzerChannels];
+    if (req.addToAnalyzer) {
+      if (req.createBus && req.busName) {
+        if (!nextChannels.some((c) => c.kind === 'bus' && c.target === req.busName)) {
+          nextChannels.push({
+            id: `ch_bus_${ts}`,
+            label: req.busName,
+            kind: 'bus',
+            target: req.busName,
+            visible: true,
+          });
+        }
+      } else {
+        newWires.forEach((w, idx) => {
+          if (!nextChannels.some((c) => c.kind === 'signal' && c.target === w.name)) {
+            nextChannels.push({
+              id: `ch_${ts}_${idx}`,
+              label: w.name,
+              kind: 'signal',
+              target: w.name,
+              visible: true,
+            });
+          }
+        });
+      }
+    }
+
+    const updated: ProjectData = {
+      ...activeProject,
+      wires: [...activeProject.wires, ...newWires],
+      buses: nextBuses,
+      analyzerChannels: nextChannels,
+    };
+    pushUndoSnapshot(activeProject);
+    commitActiveEdit(updated);
+    initSimulator(updated, activeCompiledModel);
+    showToast(`Přidáno ${newWires.length} hromadných vodičů.`);
   };
 
   const allDiagnostics = useMemo<Diagnostic[]>(() => {
@@ -852,7 +1149,7 @@ export default function App() {
     );
   }
 
-  const profile = getDeviceProfile(activeProject.deviceId);
+  const profile = getDeviceProfile(activeProject.deviceId, activeProject.speedGrade);
   const clocks = activeProject.components.filter((c) => c.type === 'clock');
   const activeRefClock =
     clocks.find((c) => c.id === activeProject.referenceClockId) ?? clocks[0];
@@ -943,277 +1240,336 @@ export default function App() {
         }}
       />
 
-      {/* TOP IDE BAR */}
-      <header className="h-11 shrink-0 bg-[#111622] border-b border-[#1e293b] px-3 flex items-center justify-between gap-3">
-        {/* Brand + Open Project Indicator + Device Switch */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Cpu className="w-4 h-4 text-emerald-400" />
-            <span className="font-semibold text-sm tracking-tight text-slate-100 whitespace-nowrap">
-              GAL Studio
-            </span>
-          </div>
-          <span className="text-slate-600">·</span>
-          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0b0e14] border border-[#1e293b] min-w-0">
-            <span className="text-[10px] uppercase tracking-wider text-slate-500 shrink-0">
-              Projekt:
-            </span>
-            <span className="text-xs font-mono text-slate-100 truncate max-w-[200px]">
-              {activeProject.name}
-            </span>
-            {isDirty && (
+      {/* TOP IDE BAR (Two Rows) */}
+      <header className="shrink-0 bg-[#111622] border-b border-[#1e293b] flex flex-col">
+        {/* ROW 1: Brand, Projects Menu, Device/Speed, Save/Compile & Time Readout */}
+        <div className="min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-3 border-b border-[#1e293b]/80">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Cpu className="w-4 h-4 text-emerald-400" />
+              <span className="font-semibold text-sm tracking-tight text-slate-100 whitespace-nowrap">
+                GAL Studio
+              </span>
+            </div>
+
+            <span className="text-slate-600 shrink-0">·</span>
+
+            <ProjectsMenu
+              projects={projects}
+              activeProject={activeProject}
+              isDirty={isDirty}
+              autosaveEnabled={autosaveEnabled}
+              onSelectProject={handleSelectProject}
+              onRenameActiveProject={(newName) =>
+                updateProject((p) => ({ ...p, name: newName }))
+              }
+              onDuplicateProject={handleDuplicateProject}
+              onDeleteProject={handleDeleteProject}
+              onOpenNewModal={() => setNewProjectOpen(true)}
+              onImportProjectJson={() => projectJsonInputRef.current?.click()}
+              onExportProjectJson={() => {
+                const blob = new Blob([exportProjectToJson(activeProject)], {
+                  type: 'application/json',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${activeProject.name.replace(/\s+/g, '_')}.galstudio.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            />
+
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#0b0e14] border border-[#1e293b] min-w-0">
               <span
-                className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-                title="Neuložené změny"
+                className="text-xs font-mono text-slate-100 truncate max-w-[200px]"
+                title={activeProject.name}
+              >
+                {activeProject.name}
+              </span>
+              {isDirty && (
+                <span
+                  className="text-[10px] font-mono text-amber-400 shrink-0"
+                  title="Neuložené změny"
+                >
+                  (neuloženo)
+                </span>
+              )}
+            </div>
+
+            <select
+              value={activeProject.deviceId}
+              onChange={(e) => handleSwitchDevice(e.target.value as DeviceId)}
+              className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono text-sky-300 shrink-0"
+              title="Změnit cílový obvod GAL / CPLD projektu"
+            >
+              <option value="GAL16V8D">GAL16V8 | DIP20</option>
+              <option value="GAL20V8D">GAL20V8 | DIP24</option>
+              <option value="GAL22V10D">GAL22V10 | DIP24</option>
+              <option value="ATF1504AS">ATF1504AS | PLCC44</option>
+              <option value="ATF1508AS">ATF1508AS | PLCC84</option>
+            </select>
+
+            <select
+              value={
+                (profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes(
+                  (activeProject.speedGrade ?? '-15') as never
+                )
+                  ? activeProject.speedGrade ?? '-15'
+                  : (profile.supportedSpeedGrades?.[0] ?? '-10')
+              }
+              onChange={(e) => {
+                const grade = e.target.value as NonNullable<ProjectData['speedGrade']>;
+                const updated = { ...activeProject, speedGrade: grade };
+                commitActiveEdit(updated);
+                initSimulator(updated, activeCompiledModel);
+                showToast(
+                  `Rychlostní stupeň projektu nastaven na ${grade} (${getDeviceProfile(activeProject.deviceId, grade).timing.tPD_ps / 1000} ns).`
+                );
+              }}
+              className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono text-slate-300 shrink-0"
+              title="Rychlostní stupeň obvodu (tPD / tCO / tSU)"
+            >
+              {(profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-5') && (
+                <option value="-5">-5 (5 ns)</option>
+              )}
+              {(profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-7') && (
+                <option value="-7">-7 (7.5 ns)</option>
+              )}
+              {(profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-10') && (
+                <option value="-10">-10 (10 ns)</option>
+              )}
+              {(profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-15') && (
+                <option value="-15">-15 (15 ns)</option>
+              )}
+              {(profile.supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-25') && (
+                <option value="-25">-25 (25 ns)</option>
+              )}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleManualSave}
+              title={isDirty ? 'Uložit neuložené změny' : 'Projekt je uložen'}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs whitespace-nowrap shrink-0 ${
+                isDirty
+                  ? 'border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-medium'
+                  : 'border-[#1e293b] bg-[#161c2a] hover:bg-[#1e293b] text-slate-200'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isDirty ? 'Uložit *' : 'Uložit'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAutosaveEnabled((v) => !v)}
+              title="Zapnout nebo vypnout automatické ukládání projektu"
+              className={`px-2 py-1 rounded border text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors ${
+                autosaveEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-[#1e293b] bg-[#161c2a] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Auto-save: {autosaveEnabled ? 'ZAP' : 'VYP'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCompileClick}
+              className="flex items-center gap-1.5 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white whitespace-nowrap shrink-0"
+            >
+              <Hammer className="w-3.5 h-3.5" />
+              <span>Compile</span>
+            </button>
+
+            <div className="h-4 w-px bg-[#1e293b] mx-0.5" />
+
+            <div className="flex items-center gap-2 text-xs font-mono tabular-nums whitespace-nowrap">
+              {activeRefClock && (
+                <span className="text-emerald-400">
+                  {String(activeRefClock.props.frequency ?? 4)}{' '}
+                  {String(activeRefClock.props.unit ?? 'MHz')}
+                </span>
+              )}
+              {activeRefClock && <span className="text-slate-600">·</span>}
+              <span className="text-slate-300">
+                t = {snapshot ? formatTimePs(snapshot.timePs) : '0 ps'} · Cyc{' '}
+                {snapshot?.cycleCount ?? 0}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* ROW 2: Simulation Transport, Stepping, Batch Run & Simulation Mode */}
+        <div className="min-h-[38px] px-3 py-1 bg-[#0e131e] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setIsRunning(true)}
+              disabled={isRunning}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] disabled:opacity-40 border border-[#1e293b] text-xs text-emerald-400 whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Run</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsRunning(false)}
+              disabled={!isRunning}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] disabled:opacity-40 border border-[#1e293b] text-xs text-amber-400 whitespace-nowrap shrink-0"
+            >
+              <Pause className="w-3.5 h-3.5" />
+              <span>Pause</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('reset')}
+              title="Stop & Reset na t=0"
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-xs text-slate-300 whitespace-nowrap shrink-0"
+            >
+              <Square className="w-3 h-3" />
+              <span>Stop</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('reset')}
+              title="Reset"
+              className="p-1.5 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-slate-300 shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="h-4 w-px bg-[#1e293b] mx-1 shrink-0" />
+
+            <button
+              type="button"
+              onClick={() => handleSimStep('rising')}
+              title="Krok na náběžnou hranu (Step Rising Edge)"
+              className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
+            >
+              Step ↑
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('falling')}
+              title="Krok na sestupnou hranu (Step Falling Edge)"
+              className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
+            >
+              Step ↓
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('half')}
+              title="Půlcyklus (Half Cycle)"
+              className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
+            >
+              1/2 Cyc
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('full')}
+              title="Celý cyklus (Full Cycle)"
+              className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
+            >
+              1 Cyc
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSimStep('nextEvent')}
+              title="Další diskrétní událost (Step Next Event)"
+              className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
+            >
+              Event
+            </button>
+
+            <div className="h-4 w-px bg-[#1e293b] mx-1 shrink-0" />
+
+            {/* Run N Cycles */}
+            <div className="flex items-center border border-[#1e293b] rounded bg-[#0b0e14] shrink-0">
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                value={runCyclesCount}
+                onChange={(e) => setRunCyclesCount(Math.max(1, Number(e.target.value)))}
+                className="w-12 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent text-slate-200 outline-none"
               />
-            )}
+              <button
+                type="button"
+                onClick={() => handleSimStep('runN')}
+                className="px-2 py-1 bg-[#161c2a] hover:bg-[#1e293b] border-l border-[#1e293b] text-[11px] text-slate-200 whitespace-nowrap"
+              >
+                Run N
+              </button>
+            </div>
+
+            {/* Run Until Time (ns) */}
+            <div className="flex items-center border border-[#1e293b] rounded bg-[#0b0e14] shrink-0">
+              <input
+                type="number"
+                min={10}
+                value={runUntilNs}
+                onChange={(e) => setRunUntilNs(Math.max(1, Number(e.target.value)))}
+                className="w-16 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent text-slate-200 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleSimStep('runUntil')}
+                className="px-2 py-1 bg-[#161c2a] hover:bg-[#1e293b] border-l border-[#1e293b] text-[11px] text-slate-200 whitespace-nowrap"
+              >
+                Do ns
+              </button>
+            </div>
           </div>
-          <select
-            value={activeProject.deviceId}
-            onChange={(e) => handleSwitchDevice(e.target.value as DeviceId)}
-            className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-0.5 text-xs font-mono text-sky-300 shrink-0"
-            title="Změnit cílový obvod GAL projektu"
-          >
-            <option value="GAL16V8D">GAL16V8 | DIP20</option>
-            <option value="GAL22V10D">GAL22V10 | DIP24</option>
-          </select>
-        </div>
 
-        {/* Save + Autosave + Compile & Simulation Transport Controls */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          <button
-            type="button"
-            onClick={handleManualSave}
-            title={isDirty ? 'Uložit neuložené změny' : 'Projekt je uložen'}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded border text-xs whitespace-nowrap shrink-0 ${
-              isDirty
-                ? 'border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-medium'
-                : 'border-[#1e293b] bg-[#161c2a] hover:bg-[#1e293b] text-slate-200'
-            }`}
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{isDirty ? 'Uložit *' : 'Uložit'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAutosaveEnabled((v) => !v)}
-            title="Zapnout nebo vypnout automatické ukládání projektu"
-            className={`px-2 py-1 rounded border text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors ${
-              autosaveEnabled
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                : 'border-[#1e293b] bg-[#161c2a] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Auto-save: {autosaveEnabled ? 'ZAP' : 'VYP'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCompileClick}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white whitespace-nowrap shrink-0"
-          >
-            <Hammer className="w-3.5 h-3.5" />
-            <span>Compile</span>
-          </button>
-
-          <div className="h-4 w-px bg-[#1e293b] mx-1" />
-
-          <button
-            type="button"
-            onClick={() => setIsRunning(true)}
-            disabled={isRunning}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] disabled:opacity-40 border border-[#1e293b] text-xs text-emerald-400 whitespace-nowrap shrink-0"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>Run</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsRunning(false)}
-            disabled={!isRunning}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] disabled:opacity-40 border border-[#1e293b] text-xs text-amber-400 whitespace-nowrap shrink-0"
-          >
-            <Pause className="w-3.5 h-3.5" />
-            <span>Pause</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('reset')}
-            title="Stop & Reset na t=0"
-            className="flex items-center gap-1 px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-xs text-slate-300 whitespace-nowrap shrink-0"
-          >
-            <Square className="w-3 h-3" />
-            <span>Stop</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('reset')}
-            title="Reset"
-            className="p-1.5 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-slate-300 shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-
-          <div className="h-4 w-px bg-[#1e293b] mx-1" />
-
-          {/* Fine Stepping */}
-          <button
-            type="button"
-            onClick={() => handleSimStep('rising')}
-            title="Krok na náběžnou hranu (Step Rising Edge)"
-            className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
-          >
-            Step ↑
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('falling')}
-            title="Krok na sestupnou hranu (Step Falling Edge)"
-            className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
-          >
-            Step ↓
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('half')}
-            title="Půlcyklus (Half Cycle)"
-            className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
-          >
-            1/2 Cyc
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('full')}
-            title="Celý cyklus (Full Cycle)"
-            className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
-          >
-            1 Cyc
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSimStep('nextEvent')}
-            title="Další diskrétní událost (Step Next Event)"
-            className="px-2 py-1 rounded bg-[#161c2a] hover:bg-[#1e293b] border border-[#1e293b] text-[11px] font-mono text-slate-200 whitespace-nowrap shrink-0"
-          >
-            Event
-          </button>
-
-          {/* Run N Cycles */}
-          <div className="flex items-center border border-[#1e293b] rounded bg-[#0b0e14] shrink-0">
-            <input
-              type="number"
-              min={1}
-              max={10000}
-              value={runCyclesCount}
-              onChange={(e) => setRunCyclesCount(Math.max(1, Number(e.target.value)))}
-              className="w-11 px-1.5 py-0.5 text-[11px] font-mono bg-transparent text-slate-200 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => handleSimStep('runN')}
-              className="px-2 py-1 bg-[#161c2a] hover:bg-[#1e293b] border-l border-[#1e293b] text-[11px] text-slate-200 whitespace-nowrap"
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={simRunSpeed}
+              onChange={(e) =>
+                setSimRunSpeed(e.target.value as 'auto' | 'half_cycle' | 'fast')
+              }
+              className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-[11px] font-mono text-slate-200"
+              title="Rychlost běhu Run (Auto = 1:1 reálný čas do 20 Hz, vyšší kmitočty půlcykly)"
             >
-              Run N
-            </button>
-          </div>
+              <option value="auto">Run: Auto (1:1)</option>
+              <option value="half_cycle">Run: Půlcykly</option>
+              <option value="fast">Run: Rychle</option>
+            </select>
 
-          {/* Run Until Time (ns) */}
-          <div className="flex items-center border border-[#1e293b] rounded bg-[#0b0e14] shrink-0">
-            <input
-              type="number"
-              min={10}
-              value={runUntilNs}
-              onChange={(e) => setRunUntilNs(Math.max(1, Number(e.target.value)))}
-              className="w-14 px-1.5 py-0.5 text-[11px] font-mono bg-transparent text-slate-200 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => handleSimStep('runUntil')}
-              className="px-2 py-1 bg-[#161c2a] hover:bg-[#1e293b] border-l border-[#1e293b] text-[11px] text-slate-200 whitespace-nowrap"
+            <select
+              value={activeProject.simulationMode}
+              onChange={(e) => {
+                const mode = e.target.value as 'ideal' | 'timing';
+                const updated = { ...activeProject, simulationMode: mode };
+                commitActiveEdit(updated);
+                initSimulator(updated, activeCompiledModel);
+              }}
+              className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-[11px] font-mono text-slate-200"
+              title="Režim simulace"
             >
-              Do ns
-            </button>
+              <option value="ideal">Ideal Logic</option>
+              <option value="timing">Timing ({activeProject.speedGrade ?? '-15'}ns)</option>
+            </select>
           </div>
-        </div>
-
-        {/* Right: Mode, Run Speed & Virtual Time Readout */}
-        <div className="flex items-center gap-2 text-xs shrink-0">
-          <select
-            value={simRunSpeed}
-            onChange={(e) =>
-              setSimRunSpeed(e.target.value as 'auto' | 'half_cycle' | 'fast')
-            }
-            className="bg-[#0b0e14] border border-[#1e293b] rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-200"
-            title="Rychlost běhu Run (Auto = 1:1 reálný čas do 20 Hz, vyšší kmitočty půlcykly)"
-          >
-            <option value="auto">Run: Auto (1:1)</option>
-            <option value="half_cycle">Run: Půlcykly</option>
-            <option value="fast">Run: Rychle</option>
-          </select>
-
-          <select
-            value={activeProject.simulationMode}
-            onChange={(e) => {
-              const mode = e.target.value as 'ideal' | 'timing';
-              const updated = { ...activeProject, simulationMode: mode };
-              commitActiveEdit(updated);
-              initSimulator(updated, activeCompiledModel);
-            }}
-            className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-0.5 text-[11px] font-mono text-slate-200"
-            title="Režim simulace"
-          >
-            <option value="ideal">Ideal Logic</option>
-            <option value="timing">Timing (-15ns)</option>
-          </select>
-
-          {activeRefClock && (
-            <span className="font-mono text-emerald-400 whitespace-nowrap">
-              {String(activeRefClock.props.frequency ?? 4)} {String(activeRefClock.props.unit ?? 'MHz')}
-            </span>
-          )}
-          <span className="font-mono text-slate-300 whitespace-nowrap">
-            t = {snapshot ? formatTimePs(snapshot.timePs) : '0 ps'} · Cyc {snapshot?.cycleCount ?? 0}
-          </span>
         </div>
       </header>
 
       {/* MAIN WORKSPACE BODY */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* LEFT SIDEBAR: Project Explorer + Components */}
+        {/* LEFT SIDEBAR: Project Files + Components */}
         <aside
           style={{ width: leftWidth }}
           className="shrink-0 bg-[#0d111a] border-r border-[#1e293b] flex flex-col overflow-hidden"
         >
-          {/* Project Explorer */}
           <ProjectExplorer
-            projects={projects}
             activeProject={activeProject}
             compilation={compilation}
             hasImportedJedec={Boolean(activeProject.importedJedecText)}
-            isDirty={isDirty}
-            autosaveEnabled={autosaveEnabled}
             activeTab={centerTab}
             onSelectTab={setCenterTab}
-            onSelectProject={handleSelectProject}
-            onRenameActiveProject={(newName) =>
-              updateProject((p) => ({ ...p, name: newName }))
-            }
-            onDuplicateProject={handleDuplicateProject}
-            onDeleteProject={handleDeleteProject}
-            onOpenNewModal={() => setNewProjectOpen(true)}
-            onImportProjectJson={() => projectJsonInputRef.current?.click()}
-            onExportProjectJson={() => {
-              const blob = new Blob([exportProjectToJson(activeProject)], {
-                type: 'application/json',
-              });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `${activeProject.name.replace(/\s+/g, '_')}.galstudio.json`;
-              a.click();
-              URL.revokeObjectURL(url);
-            }}
             onImportCupl={() => cuplInputRef.current?.click()}
             onExportCupl={() => {
               const blob = new Blob([activeProject.cuplSource], { type: 'text/plain' });
@@ -1224,7 +1580,6 @@ export default function App() {
               a.click();
               URL.revokeObjectURL(url);
             }}
-            onSwitchDevice={handleSwitchDevice}
           />
 
           {/* Virtual Component Palette */}
@@ -1352,9 +1707,8 @@ export default function App() {
                 jumpToLocation={jumpToLoc}
                 onInsertTemplate={(dev) => {
                   const ex = createExampleProjects().find((e) => e.deviceId === dev);
-                  if (ex) {
-                    updateProject((p) => ({ ...p, cuplSource: ex.cuplSource }));
-                  }
+                  const src = ex ? ex.cuplSource : createBlankProject(activeProject.name, dev).cuplSource;
+                  updateProject((p) => ({ ...p, cuplSource: src }));
                 }}
               />
             )}
@@ -1369,6 +1723,10 @@ export default function App() {
                 snapshot={snapshot}
                 selectedComponentIds={selectedComponentIds}
                 selectedWireId={selectedWireId}
+                canUndo={undoHistory.past.length > 0}
+                canRedo={undoHistory.future.length > 0}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
                 onSelectComponents={setSelectedComponentIds}
                 onSelectWire={setSelectedWireId}
                 onSynthesizeSelection={handleSynthesizeSelection}
@@ -1378,9 +1736,18 @@ export default function App() {
                     components: p.components.map((c) => (c.id === id ? { ...c, x, y } : c)),
                   }))
                 }
+                onMoveComponentCommit={(id, origX, origY) => {
+                  const baseSnap = captureSchematicSnapshot(activeProject);
+                  baseSnap.components = baseSnap.components.map((c) =>
+                    c.id === id ? { ...c, x: origX, y: origY } : c
+                  );
+                  pushExplicitUndoSnapshot(baseSnap);
+                }}
                 onAddComponent={handleAddComponent}
                 onAddWire={handleAddWire}
+                onAddBulkWires={handleAddBulkWires}
                 onDeleteWire={(wireId) => {
+                  pushUndoSnapshot(activeProject);
                   const updated = {
                     ...activeProject,
                     wires: activeProject.wires.filter((w) => w.id !== wireId),
@@ -1389,6 +1756,7 @@ export default function App() {
                   initSimulator(updated, activeCompiledModel);
                 }}
                 onDeleteComponent={(compId) => {
+                  pushUndoSnapshot(activeProject);
                   const updated = {
                     ...activeProject,
                     components: activeProject.components.filter((c) => c.id !== compId),
@@ -1402,6 +1770,7 @@ export default function App() {
                   initSimulator(updated, activeCompiledModel);
                 }}
                 onDeleteComponents={(compIds) => {
+                  pushUndoSnapshot(activeProject);
                   const idSet = new Set(compIds);
                   const updated = {
                     ...activeProject,
@@ -1426,6 +1795,24 @@ export default function App() {
                   }));
                   if (simClientRef.current) {
                     const res = await simClientRef.current.setSwitch(compId, val);
+                    latestSimTimeRef.current = res.snapshot.timePs;
+                    setSnapshot(res.snapshot);
+                  }
+                }}
+                onToggleDipBit={async (compId, bitIndex, val) => {
+                  updateProject((p) => ({
+                    ...p,
+                    components: p.components.map((c) => {
+                      if (c.id !== compId) return c;
+                      const prevVals = Array.isArray(c.props.values)
+                        ? [...(c.props.values as string[])]
+                        : ['0', '0', '0', '0'];
+                      prevVals[bitIndex] = val;
+                      return { ...c, props: { ...c.props, values: prevVals } };
+                    }),
+                  }));
+                  if (simClientRef.current) {
+                    const res = await simClientRef.current.setDipBit(compId, bitIndex, val);
                     latestSimTimeRef.current = res.snapshot.timePs;
                     setSnapshot(res.snapshot);
                   }
@@ -1456,17 +1843,27 @@ export default function App() {
             )}
 
             {centerTab === 'pinout' && (
-              <PinoutView deviceId={activeProject.deviceId} compilation={compilation} />
+              <PinoutView
+                deviceId={activeProject.deviceId}
+                speedGrade={activeProject.speedGrade}
+                compilation={compilation}
+              />
             )}
 
             {centerTab === 'resources' && (
-              <ResourceViewer deviceId={activeProject.deviceId} compilation={compilation} />
+              <ResourceViewer
+                deviceId={activeProject.deviceId}
+                speedGrade={activeProject.speedGrade}
+                compilation={compilation}
+              />
             )}
 
             {centerTab === 'fusemap' && (
               <FuseMapView
                 deviceId={activeProject.deviceId}
+                speedGrade={activeProject.speedGrade}
                 jedec={activeJedec}
+                compiledModel={activeCompiledModel}
                 simulationSourceMode={activeProject.simulationSourceMode}
                 onImportJedecText={handleImportJedec}
                 onSwitchSimulationSource={async (mode) => {
@@ -1477,6 +1874,18 @@ export default function App() {
                       ? importedJedecModel.model
                       : compilation?.compiledModel ?? null;
                   await initSimulator(updated, model);
+                }}
+                onOpenDecompiledInEditor={(cuplCode) => {
+                  const updated = {
+                    ...activeProject,
+                    cuplSource: cuplCode,
+                    simulationSourceMode: 'cupl' as const,
+                  };
+                  commitActiveEdit(updated);
+                  const out = runCompile(updated);
+                  initSimulator(updated, out.compiledModel ?? null);
+                  setCenterTab('editor');
+                  showToast('Dekompilovaný CUPL kód vložen do editoru.');
                 }}
               />
             )}
@@ -1526,7 +1935,9 @@ export default function App() {
             {centerTab === 'report' && (
               <CompilationReportView
                 deviceId={activeProject.deviceId}
+                speedGrade={activeProject.speedGrade}
                 compilation={compilation}
+                compiledModel={activeCompiledModel}
               />
             )}
           </div>
@@ -1663,11 +2074,13 @@ export default function App() {
         <aside style={{ width: rightWidth }} className="shrink-0 overflow-hidden">
           <PropertyInspector
             deviceId={activeProject.deviceId}
+            speedGrade={activeProject.speedGrade}
             compilation={compilation}
             selectedComponent={selectedComp}
             selectedWire={selectedWire}
             buses={activeProject.buses}
             onUpdateComponent={(id, patch) => {
+              pushUndoSnapshot(activeProject);
               const updated: ProjectData = {
                 ...activeProject,
                 components: activeProject.components.map((c) =>
@@ -1678,6 +2091,7 @@ export default function App() {
               initSimulator(updated, activeCompiledModel);
             }}
             onUpdateWire={(id, patch) => {
+              pushUndoSnapshot(activeProject);
               const updated: ProjectData = {
                 ...activeProject,
                 wires: activeProject.wires.map((w) => (w.id === id ? { ...w, ...patch } : w)),
@@ -1699,6 +2113,24 @@ export default function App() {
               }));
             }}
             onSwitchProjectDevice={handleSwitchDevice}
+            onToggleDipBit={async (compId, bitIndex, val) => {
+              updateProject((p) => ({
+                ...p,
+                components: p.components.map((c) => {
+                  if (c.id !== compId) return c;
+                  const prevVals = Array.isArray(c.props.values)
+                    ? [...(c.props.values as string[])]
+                    : ['0', '0', '0', '0'];
+                  prevVals[bitIndex] = val;
+                  return { ...c, props: { ...c.props, values: prevVals } };
+                }),
+              }));
+              if (simClientRef.current) {
+                const res = await simClientRef.current.setDipBit(compId, bitIndex, val);
+                latestSimTimeRef.current = res.snapshot.timePs;
+                setSnapshot(res.snapshot);
+              }
+            }}
             onChangeHexValue={async (compId, hexStr) => {
               updateProject((p) => ({
                 ...p,
@@ -1736,11 +2168,37 @@ export default function App() {
               <span className="text-slate-400">Cílový programovatelný obvod</span>
               <select
                 value={newProjDevice}
-                onChange={(e) => setNewProjDevice(e.target.value as DeviceId)}
+                onChange={(e) => {
+                  const nextDev = e.target.value as DeviceId;
+                  setNewProjDevice(nextDev);
+                  const nextProf = getDeviceProfile(nextDev);
+                  if (!nextProf.supportedSpeedGrades?.includes(newProjSpeedGrade)) {
+                    setNewProjSpeedGrade(nextProf.isCpld ? '-10' : '-15');
+                  }
+                }}
                 className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-3 py-2 text-slate-100 font-mono"
               >
-                <option value="GAL16V8D">GAL16V8D-15LP (DIP20, 8 OLMC)</option>
-                <option value="GAL22V10D">GAL22V10D-15LP (DIP24, 10 OLMC, AR/SP)</option>
+                <option value="GAL16V8D">GAL16V8D (DIP20, 8 OLMC)</option>
+                <option value="GAL20V8D">GAL20V8D (DIP24, 8 OLMC)</option>
+                <option value="GAL22V10D">GAL22V10D (DIP24, 10 OLMC, AR/SP)</option>
+                <option value="ATF1504AS">ATF1504AS (PLCC44, 64 MC, 4 LAB, NODE)</option>
+                <option value="ATF1508AS">ATF1508AS (PLCC84, 128 MC, 8 LAB, NODE)</option>
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="text-slate-400">Rychlostní stupeň (Speed Grade)</span>
+              <select
+                value={newProjSpeedGrade}
+                onChange={(e) => setNewProjSpeedGrade(e.target.value as NonNullable<ProjectData['speedGrade']>)}
+                className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-3 py-2 text-slate-100 font-mono"
+              >
+                {(getDeviceProfile(newProjDevice).supportedSpeedGrades ?? ['-5', '-7', '-10', '-15', '-25']).includes('-5') && (
+                  <option value="-5">-5 (5 ns — Ultrafast)</option>
+                )}
+                <option value="-7">-7 (7.5 ns — Fast)</option>
+                <option value="-10">-10 (10 ns — Medium)</option>
+                <option value="-15">-15 (15 ns — Standard)</option>
+                <option value="-25">-25 (25 ns — Slow)</option>
               </select>
             </label>
             <div className="flex justify-end gap-2 pt-2 text-xs">

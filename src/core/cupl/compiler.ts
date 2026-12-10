@@ -2,7 +2,11 @@ import { parseCupl } from './parser';
 import { analyzeCuplSemantics } from './semantic';
 import { optimizeLogicIR } from '../ir/optimizer';
 import { fitLogicToDevice } from '../fitter/fitter';
-import { buildCompiledModelFromJedec, encodeFitResultToJedec } from '../jedec/jedec';
+import {
+  buildCompiledModelFromFit,
+  buildCompiledModelFromJedec,
+  encodeFitResultToJedec,
+} from '../jedec/jedec';
 import type { CompilationOutput, DeviceId, Diagnostic } from '../types';
 
 export function compileCuplProject(source: string, deviceId: DeviceId): CompilationOutput {
@@ -59,7 +63,9 @@ export function compileCuplProject(source: string, deviceId: DeviceId): Compilat
   for (const p of fitResult.pinAssignments) {
     pinNamesOverride[p.pin] = p.signalName;
   }
-  const compiledModel = buildCompiledModelFromJedec(jedec, pinNamesOverride);
+  const compiledModel = fitResult.isCpld
+    ? buildCompiledModelFromFit(fitResult)
+    : buildCompiledModelFromJedec(jedec, pinNamesOverride);
   compiledModel.origin = 'compiled-cupl';
 
   return {

@@ -44,7 +44,7 @@ function ensureCuplLanguageRegistered() {
         [/\/\/.*$/, 'comment'],
         [/'[bhdo]'[0-9a-fA-F_]+/, 'number'],
         [/\b\d+\b/, 'number'],
-        [/\.(D|OE|AR|SP)\b/i, 'type'],
+        [/\.(D|T|OE|AR|AP|CK|CE|SP)\b/i, 'type'],
         [headerDeclPattern, 'keyword'],
         [reservedStmtPattern, 'reserved'],
         [/[A-Za-z_][A-Za-z0-9_]*/, 'identifier'],
@@ -145,6 +145,7 @@ export function CuplEditor({
           'Company',
           'Device',
           'PIN',
+          'NODE',
           'FIELD',
           'TABLE',
         ];
@@ -158,10 +159,10 @@ export function CuplEditor({
           });
         }
 
-        const sigMatches = text.matchAll(/\b(?:PIN|FIELD)\s+(?:\[[^\]]+\]|\d+)\s*=\s*!?([A-Za-z_][A-Za-z0-9_]*)/gi);
+        const sigMatches = text.matchAll(/\b(?:PIN\s+(?:\[[^\]]+\]|\d+)|NODE\s+(?:\[[^\]]+\]\s*=\s*|\s*)|FIELD\s+[A-Za-z_][A-Za-z0-9_]*)\s*=?\s*!?([A-Za-z_][A-Za-z0-9_]*)/gi);
         for (const m of sigMatches) {
           const sym = m[1];
-          if (!seen.has(sym)) {
+          if (sym && !seen.has(sym)) {
             seen.add(sym);
             suggestions.push({
               label: sym,
@@ -225,10 +226,19 @@ export function CuplEditor({
           <span className="text-slate-200 font-medium">CUPL Source</span>
           <span className="text-slate-600">·</span>
           <span className="font-mono text-slate-400">
-            Target: {deviceId === 'GAL16V8D' ? 'GAL16V8 (g16v8)' : 'GAL22V10 (g22v10)'}
+            Target:{' '}
+            {deviceId === 'GAL16V8D'
+              ? 'GAL16V8 (g16v8)'
+              : deviceId === 'GAL20V8D'
+                ? 'GAL20V8 (g20v8)'
+                : deviceId === 'GAL22V10D'
+                  ? 'GAL22V10 (g22v10)'
+                  : deviceId === 'ATF1504AS'
+                    ? 'ATF1504AS (f1504as)'
+                    : 'ATF1508AS (f1508as)'}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
             onClick={() => setShowSyntaxHelp((prev) => !prev)}
@@ -249,14 +259,35 @@ export function CuplEditor({
                 onClick={() => onInsertTemplate('GAL16V8D')}
                 className="px-2 py-0.5 rounded border border-[#1e293b] bg-[#161c2a] hover:bg-[#1e293b] text-slate-300 transition-colors whitespace-nowrap shrink-0"
               >
-                Šablona GAL16V8
+                GAL16V8
+              </button>
+              <button
+                type="button"
+                onClick={() => onInsertTemplate('GAL20V8D')}
+                className="px-2 py-0.5 rounded border border-[#1e293b] bg-[#161c2a] hover:bg-[#1e293b] text-slate-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                GAL20V8
               </button>
               <button
                 type="button"
                 onClick={() => onInsertTemplate('GAL22V10D')}
                 className="px-2 py-0.5 rounded border border-[#1e293b] bg-[#161c2a] hover:bg-[#1e293b] text-slate-300 transition-colors whitespace-nowrap shrink-0"
               >
-                Šablona GAL22V10
+                GAL22V10
+              </button>
+              <button
+                type="button"
+                onClick={() => onInsertTemplate('ATF1504AS')}
+                className="px-2 py-0.5 rounded border border-sky-500/30 bg-[#161c2a] hover:bg-[#1e293b] text-sky-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                ATF1504
+              </button>
+              <button
+                type="button"
+                onClick={() => onInsertTemplate('ATF1508AS')}
+                className="px-2 py-0.5 rounded border border-sky-500/30 bg-[#161c2a] hover:bg-[#1e293b] text-sky-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                ATF1508
               </button>
             </>
           )}
@@ -312,15 +343,17 @@ export function CuplEditor({
                 <div><code className="text-amber-300">&amp;</code> součin (AND)</div>
                 <div><code className="text-amber-300">#</code> součet (OR)</div>
                 <div><code className="text-amber-300">$</code> exklusivní OR (XOR)</div>
-                <div><code className="text-emerald-300">.D .OE</code> registr / tristate</div>
-                <div><code className="text-emerald-300">.AR .SP</code> reset / preset (22V10)</div>
+                <div><code className="text-emerald-300">.D .T .OE</code> D/T registr / tristate</div>
+                <div><code className="text-emerald-300">.AR .SP</code> reset / preset (22V10/CPLD)</div>
+                <div><code className="text-sky-300">.AP .CK .CE</code> CPLD makrobuňky</div>
+                <div><code className="text-sky-300">NODE</code> interní uzel (ATF1504/1508)</div>
                 <div><code className="text-amber-300">'b'10 'h'FF</code> číselné soustavy</div>
-                <div><code className="text-sky-300">FIELD / TABLE</code> sběrnice a tabulky</div>
+                <div><code className="text-sky-300">FIELD / TABLE</code> vektorové rovnice i tabulky</div>
               </div>
               <pre className="font-mono text-[10.5px] bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 overflow-x-auto">
-{`PIN 1  = CLK ;
-PIN 23 = NCLK ;
-NCLK = !CLK ;   /* nebo PIN 23 = !CLK_OUT ; CLK_OUT = CLK ; */`}
+{`PIN [2..5] = [A0..A3];  FIELD IN = [A3..A0];
+NODE PRE;  PIN 41 = Q0;  /* CPLD ATF1504/1508 */
+Q0.T = PRE; Q0.CE = EN; Q0.AR = RST; Q0.CK = CLK;`}
               </pre>
             </div>
           </div>

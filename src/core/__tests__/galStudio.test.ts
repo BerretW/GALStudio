@@ -3,9 +3,11 @@ import { lexCupl } from '../cupl/lexer';
 import { parseCupl } from '../cupl/parser';
 import { compileCuplProject } from '../cupl/compiler';
 import { formatSopTerms, minimizeSop } from '../ir/optimizer';
-import { buildCompiledModelFromJedec, parseJedecText } from '../jedec/jedec';
+import { formatTruthTableAsCupl, generateTruthTable } from '../ir/truthTable';
+import { buildCompiledModelFromJedec, decompileJedecToCupl, parseJedecText } from '../jedec/jedec';
 import { DigitalSimulationEngine } from '../sim/engine';
 import { getComponentPins, stepHexValue } from '../sim/components';
+import { getDeviceProfile, getPlccSideLayout } from '../devices/profiles';
 import { evalIcOutputRule, getIc74xxProfile } from '../devices/ic74xx';
 import { createExampleProjects } from '../project/examples';
 import { formatTimePs } from '../sim/exporters';
@@ -379,9 +381,9 @@ describe('Simulation Engine (Combinational, Registered, Z/X, Contention, Loops, 
 });
 
 describe('All Example Projects & Project Persistence', () => {
-  it('compiles all 7 examples and passes all test sequences & assertions', () => {
+  it('compiles all 9 examples and passes all test sequences & assertions', () => {
     const examples = createExampleProjects();
-    expect(examples).toHaveLength(7);
+    expect(examples).toHaveLength(9);
 
     for (const ex of examples) {
       const compiled = compileCuplProject(ex.cuplSource, ex.deviceId);
@@ -958,3 +960,518 @@ C7492*`;
     }
   });
 });
+
+describe('V3 Features: GAL20V8D, Speed Grades, JEDEC Decompiler, FIELD, Truth Table & New Components', () => {
+  it('compiles, encodes, parses, and simulates GAL20V8D in registered mode with global /OE pin 13 and speed grades', () => {
+    const src = `
+      Name    TEST_20V8;
+      Device  g20v8;
+      PIN 1   = CLK;
+      PIN 2   = D0;
+      PIN 13  = !OE;
+      PIN 22  = Q0;
+      Q0.D = !D0;
+    `;
+    const compiled = compileCuplProject(src, 'GAL20V8D');
+    expect(compiled.success).toBe(true);
+    expect(compiled.fitResult?.globalMode).toBe('registered');
+    expect(compiled.jedec?.totalFuses).toBe(2706);
+
+    const reparsed = parseJedecText(compiled.jedec!.rawText, 'GAL20V8D');
+    expect(reparsed.diagnostics.filter((d) => d.severity === 'error')).toHaveLength(0);
+    const modelFromJedec = buildCompiledModelFromJedec(reparsed.jedec!, compiled.compiledModel!.pinNames);
+    expect(modelFromJedec.globalMode).toBe('registered');
+
+    // Verify speed grades (-5 vs -25) propagate exact tPD_ps and tCO_ps
+    expect(getDeviceProfile('GAL20V8D', '-5').timing.tPD_ps).toBe(5000);
+    expect(getDeviceProfile('GAL20V8D', '-25').timing.tPD_ps).toBe(25000);
+
+    const engFast = new DigitalSimulationEngine({
+      deviceId: 'GAL20V8D',
+      speedGrade: '-5',
+      compiledModel: modelFromJedec,
+      components: [
+        { id: 'gal_1', type: 'gal_chip', label: 'U20', x: 0, y: 0, props: {} },
+        { id: 'clk', type: 'clock', label: 'CLK', x: 0, y: 0, props: { frequency: 10, unit: 'MHz', initialLevel: '0' } },
+        { id: 'd0', type: 'switch', label: 'D0', x: 0, y: 0, props: { value: '0' } },
+        { id: 'oe', type: 'switch', label: 'OE', x: 0, y: 0, props: { value: '0' } },
+      ],
+      wires: [
+        { id: 'w1', name: 'CLK', from: { componentId: 'clk', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '1' } },
+        { id: 'w2', name: 'D0', from: { componentId: 'd0', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '2' } },
+        { id: 'w3', name: 'OE', from: { componentId: 'oe', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '13' } },
+      ],
+      buses: [],
+      mode: 'timing',
+      referenceClockId: 'clk',
+      testSteps: [],
+      assertions: [],
+    });
+
+    // At 54 ns (rising edge at 50ns + tCO 3ns for -5), Q0=!D0 becomes '1'
+    engFast.runUntilTime(54_000);
+    expect(engFast.getSnapshot().pinStates['gal_1:22']).toBe('1');
+
+    // Pin 13 high disables outputs -> 'Z'
+    engFast.setSwitchValue('oe', '1');
+    engFast.runUntilTime(65_000);
+    expect(engFast.getSnapshot().pinStates['gal_1:22']).toBe('Z');
+  });
+
+  it('expands vector FIELD equations (bitwise + scalar broadcast) and rejects width mismatches', () => {
+    const okSrc = `
+      Device g20v8;
+      PIN [2..5]   = [A0..A3];
+      PIN [6..9]   = [B0..B3];
+      PIN 10       = EN;
+      PIN [22..19] = [Y0..Y3];
+      FIELD INA = [A0..A3];
+      FIELD INB = [B0..B3];
+      FIELD Y_OUT = [Y0..Y3];
+      Y_OUT = (INA & INB) & EN;
+    `;
+    const okRes = compileCuplProject(okSrc, 'GAL20V8D');
+    expect(okRes.success).toBe(true);
+    expect(okRes.optimizedIr?.equations).toHaveLength(4);
+
+    const tt = generateTruthTable(okRes.compiledModel!, 9);
+    expect(tt.truncated).toBe(false);
+    expect(tt.rows.length).toBe(512);
+    // Check last row where all A=1, B=1, EN=1 -> all Y=1
+    const lastRow = tt.rows[tt.rows.length - 1];
+    expect(lastRow.outputs).toEqual(['1', '1', '1', '1']);
+
+    // Width mismatch error
+    const badSrc = `
+      Device g16v8;
+      PIN [2..4] = [A0..A2];
+      PIN [19..18] = [Y0..Y1];
+      FIELD F_IN = [A0..A2];
+      FIELD F_OUT = [Y0..Y1];
+      F_OUT = F_IN;
+    `;
+    const badRes = compileCuplProject(badSrc, 'GAL16V8D');
+    expect(badRes.success).toBe(false);
+    expect(badRes.diagnostics.some((d) => d.severity === 'error')).toBe(true);
+  });
+
+  it('decompiles JEDEC fuse maps back into CUPL with round-trip truth table equivalence', () => {
+    const src = `
+      Name     ROUNDTRIP;
+      Device   g16v8;
+      PIN 2    = A;
+      PIN 3    = B;
+      PIN 4    = C;
+      PIN 19   = !Y_LOW;
+      PIN 18   = Y_XOR;
+      Y_LOW = A & B # C;
+      Y_XOR = A $ B;
+    `;
+    const c1 = compileCuplProject(src, 'GAL16V8D');
+    expect(c1.success).toBe(true);
+
+    const decompiled = decompileJedecToCupl(c1.jedec!, c1.compiledModel!, 'ROUNDTRIP');
+    expect(decompiled).toContain('Device   g16v8;');
+    expect(decompiled).toContain('!Y_LOW =');
+
+    const c2 = compileCuplProject(decompiled, 'GAL16V8D');
+    expect(c2.success).toBe(true);
+
+    const tt1 = generateTruthTable(c1.compiledModel!);
+    const tt2 = generateTruthTable(c2.compiledModel!);
+    expect(tt2.rows).toEqual(tt1.rows);
+
+    const cuplTableText = formatTruthTableAsCupl(tt1);
+    expect(cuplTableText).toContain('TABLE TT_IN => TT_OUT');
+  });
+
+  it('decompiles GAL22V10D registered JEDEC with active-low pin and .AR cleanly', () => {
+    const src = `
+      Name     REG22;
+      Device   g22v10;
+      PIN 1    = CLK;
+      PIN 2    = RST;
+      PIN 3    = D;
+      PIN 23   = !Q;
+      Q.D = D;
+      Q.AR = RST;
+    `;
+    const c1 = compileCuplProject(src, 'GAL22V10D');
+    expect(c1.success).toBe(true);
+
+    const decompiled = decompileJedecToCupl(c1.jedec!, c1.compiledModel!, 'REG22');
+    expect(decompiled).toContain('.AR =');
+    const c2 = compileCuplProject(decompiled, 'GAL22V10D');
+    expect(c2.success).toBe(true);
+
+    const tt1 = generateTruthTable(c1.compiledModel!);
+    const tt2 = generateTruthTable(c2.compiledModel!);
+    expect(tt2.rows).toEqual(tt1.rows);
+  });
+
+  it('simulates new 74HCT74, 74HCT161, 74HCT573, 74HCT151, dip_switch, and seven_segment components', () => {
+    // 1) 74HCT151 8-to-1 MUX rule check
+    const ic151 = getIc74xxProfile('74HCT151');
+    const muxPins: Record<number, '0' | '1' | 'X'> = {
+      7: '0', // /E = 0
+      9: '1', 10: '0', 11: '1', // S2..S0 = 101 -> selects D5 (pin 14)
+      14: '1',
+    };
+    const muxY = evalIcOutputRule(ic151.outputs.find((r) => r.outputPin === 5)!, (p) => muxPins[p] ?? '0');
+    const muxW = evalIcOutputRule(ic151.outputs.find((r) => r.outputPin === 6)!, (p) => muxPins[p] ?? '0');
+    expect(muxY.value).toBe('1');
+    expect(muxW.value).toBe('0');
+
+    // 2) Full engine test with dip_switch -> 74HCT161 -> 74HCT573 -> seven_segment + 74HCT74
+    const comps: VirtualComponent[] = [
+      { id: 'clk', type: 'clock', label: 'CLK', x: 0, y: 0, props: { frequency: 10, unit: 'MHz', initialLevel: '0' } },
+      { id: 'dip', type: 'dip_switch', label: 'DIP4', x: 0, y: 0, props: { width: 4, values: ['0', '1', '0', '1'], labels: ['D0', 'D1', 'D2', 'D3'] } },
+      { id: 'mr', type: 'switch', label: 'MR', x: 0, y: 0, props: { value: '1' } },
+      { id: 'pe', type: 'switch', label: 'PE', x: 0, y: 0, props: { value: '0' } }, // Parallel load active
+      { id: 'c1', type: 'constant', label: 'VCC', x: 0, y: 0, props: { value: '1' } },
+      { id: 'c0', type: 'constant', label: 'GND', x: 0, y: 0, props: { value: '0' } },
+      { id: 'cnt', type: 'ic_74xx', label: 'CNT161', x: 0, y: 0, props: { icId: '74HCT161' } },
+      { id: 'lat', type: 'ic_74xx', label: 'LATCH573', x: 0, y: 0, props: { icId: '74HCT573' } },
+      { id: 'ff', type: 'ic_74xx', label: 'FF74', x: 0, y: 0, props: { icId: '74HCT74' } },
+      { id: 'seg', type: 'seven_segment', label: 'SEG', x: 0, y: 0, props: { polarity: 'cathode', color: 'red' } },
+    ];
+    const wires: Wire[] = [
+      // 74HCT161 wiring (1=/MR, 2=CP, 3..6=D0..D3, 7=CEP, 9=/PE, 10=CET, 14..11=Q0..Q3)
+      { id: 'w1', name: 'MR', from: { componentId: 'mr', pinId: 'OUT' }, to: { componentId: 'cnt', pinId: '1' } },
+      { id: 'w2', name: 'CLK', from: { componentId: 'clk', pinId: 'OUT' }, to: { componentId: 'cnt', pinId: '2' } },
+      { id: 'w3', name: 'D0', from: { componentId: 'dip', pinId: 'D0' }, to: { componentId: 'cnt', pinId: '3' } },
+      { id: 'w4', name: 'D1', from: { componentId: 'dip', pinId: 'D1' }, to: { componentId: 'cnt', pinId: '4' } },
+      { id: 'w5', name: 'D2', from: { componentId: 'dip', pinId: 'D2' }, to: { componentId: 'cnt', pinId: '5' } },
+      { id: 'w6', name: 'D3', from: { componentId: 'dip', pinId: 'D3' }, to: { componentId: 'cnt', pinId: '6' } },
+      { id: 'w7', name: 'VCC', from: { componentId: 'c1', pinId: 'OUT' }, to: { componentId: 'cnt', pinId: '7' } },
+      { id: 'w8', name: 'PE', from: { componentId: 'pe', pinId: 'OUT' }, to: { componentId: 'cnt', pinId: '9' } },
+      { id: 'w9', name: 'VCC2', from: { componentId: 'c1', pinId: 'OUT' }, to: { componentId: 'cnt', pinId: '10' } },
+      // 74HCT573: /OE=0 (pin 1), LE=1 (pin 11), D0=cnt.Q0 (pin 14 -> 2), Q0 (pin 19 -> seg.A)
+      { id: 'w10', name: 'GND_OE', from: { componentId: 'c0', pinId: 'OUT' }, to: { componentId: 'lat', pinId: '1' } },
+      { id: 'w11', name: 'VCC_LE', from: { componentId: 'c1', pinId: 'OUT' }, to: { componentId: 'lat', pinId: '11' } },
+      { id: 'w12', name: 'Q0', from: { componentId: 'cnt', pinId: '14' }, to: { componentId: 'lat', pinId: '2' } },
+      { id: 'w13', name: 'SEG_A', from: { componentId: 'lat', pinId: '19' }, to: { componentId: 'seg', pinId: 'A' } },
+      // 74HCT74: 1/CLR=1, 1/PRE=1, 1CLK=CLK, 1D=DIP.D1 ('1'), 1Q=pin 5, 1/Q=pin 6
+      { id: 'w14', name: 'VCC_CLR', from: { componentId: 'c1', pinId: 'OUT' }, to: { componentId: 'ff', pinId: '1' } },
+      { id: 'w15', name: 'D1', from: { componentId: 'dip', pinId: 'D1' }, to: { componentId: 'ff', pinId: '2' } },
+      { id: 'w16', name: 'CLK', from: { componentId: 'clk', pinId: 'OUT' }, to: { componentId: 'ff', pinId: '3' } },
+      { id: 'w17', name: 'VCC_PRE', from: { componentId: 'c1', pinId: 'OUT' }, to: { componentId: 'ff', pinId: '4' } },
+    ];
+
+    const eng = new DigitalSimulationEngine({
+      deviceId: 'GAL16V8D',
+      compiledModel: null,
+      components: comps,
+      wires,
+      buses: [],
+      mode: 'ideal',
+      referenceClockId: 'clk',
+      testSteps: [],
+      assertions: [],
+    });
+
+    // Step 1 rising edge loads DIP 1010 (D3=1, D2=0, D1=1, D0=0) into 74HCT161 & latches 1D='1' into 74HCT74
+    eng.stepRisingEdge();
+    let snap = eng.getSnapshot();
+    expect(snap.pinStates['cnt:14']).toBe('0'); // Q0 = 0
+    expect(snap.pinStates['cnt:13']).toBe('1'); // Q1 = 1
+    expect(snap.pinStates['cnt:12']).toBe('0'); // Q2 = 0
+    expect(snap.pinStates['cnt:11']).toBe('1'); // Q3 = 1
+    expect(snap.pinStates['ff:5']).toBe('1');   // 1Q = 1
+    expect(snap.pinStates['ff:6']).toBe('0');   // 1/Q = 0
+
+    // Toggle DIP bit 0 to '1' -> next rising edge with /PE=0 loads Q0='1', propagating through 74HCT573 to 7-seg A
+    eng.setDipSwitchBit('dip', 0, '1');
+    eng.stepRisingEdge();
+    snap = eng.getSnapshot();
+    expect(snap.pinStates['cnt:14']).toBe('1');
+    expect(snap.pinStates['seg:A']).toBe('1');
+
+    // Release /PE=1 and advance 4 clocks (from 11 -> 15) -> TC (pin 15) must go HIGH
+    eng.setSwitchValue('pe', '1');
+    eng.runCycles(4);
+    snap = eng.getSnapshot();
+    expect(snap.pinStates['cnt:15']).toBe('1'); // TC = 1 at 15 with CET=1
+  });
+});
+
+describe('V4 Features: ATF1504AS (PLCC44) & ATF1508AS (PLCC84) CPLDs', () => {
+  it('defines ATF1504AS (PLCC44) and ATF1508AS (PLCC84) profiles, LAB geometry, speed grades (-7/-10/-15/-25), and 4-sided pin layouts', () => {
+    const p1504 = getDeviceProfile('ATF1504AS');
+    expect(p1504.packageType).toBe('PLCC44');
+    expect(p1504.pinCount).toBe(44);
+    expect(p1504.olmcs).toHaveLength(64);
+    expect(p1504.labCount).toBe(4);
+    expect(p1504.macrocellsPerLab).toBe(16);
+    expect(p1504.isCpld).toBe(true);
+    expect(p1504.supportedSpeedGrades).toEqual(['-7', '-10', '-15', '-25']);
+    expect(p1504.totalFuses).toBe(20480);
+
+    const p1508 = getDeviceProfile('ATF1508AS', '-7');
+    expect(p1508.packageType).toBe('PLCC84');
+    expect(p1508.pinCount).toBe(84);
+    expect(p1508.olmcs).toHaveLength(128);
+    expect(p1508.labCount).toBe(8);
+    expect(p1508.timing.tPD_ps).toBe(7500);
+    expect(getDeviceProfile('ATF1504AS', '-25').timing.tPD_ps).toBe(25000);
+    // Clamping unsupported -5 grade on CPLD to -7
+    expect(getDeviceProfile('ATF1504AS', '-5').timing.grade).toBe('-7');
+
+    // PLCC44 counter-clockwise layout check (44 unique pins, 11 per side, pin 1 top-center)
+    const layout44 = getPlccSideLayout(44);
+    expect(layout44.top).toHaveLength(11);
+    expect(layout44.top[5]).toBe(1);
+    const all44 = new Set([...layout44.top, ...layout44.left, ...layout44.bottom, ...layout44.right]);
+    expect(all44.size).toBe(44);
+
+    // PLCC84 counter-clockwise layout check (84 unique pins, 21 per side, pin 1 top-center)
+    const layout84 = getPlccSideLayout(84);
+    expect(layout84.top).toHaveLength(21);
+    expect(layout84.top[10]).toBe(1);
+    const all84 = new Set([...layout84.top, ...layout84.left, ...layout84.bottom, ...layout84.right]);
+    expect(all84.size).toBe(84);
+
+    // 4-sided VirtualLab component pins for ATF1504AS
+    const plccPins = getComponentPins(
+      { id: 'u1', type: 'gal_chip', label: 'CPLD', x: 0, y: 0, props: {} },
+      'ATF1504AS'
+    );
+    expect(plccPins).toHaveLength(44);
+    expect(new Set(plccPins.map((p) => p.side))).toEqual(new Set(['top', 'left', 'bottom', 'right']));
+  });
+
+  it('compiles CPLD extensions (NODE, .T, .AR, .AP, .CK, .CE, cascade expanders) and enforces GAL vs CPLD semantic rules', () => {
+    const cpldSrc = `
+      Name     CPLD_TEST ;
+      Device   f1504as ;
+      PIN 43 = CLK ;
+      PIN 4  = EN ;
+      PIN 5  = RST ;
+      PIN 6  = SET ;
+      PIN 8  = AUX_CLK ;
+      PIN [9,11,12,14] = [A0..A3] ;
+      NODE MID ;
+      PIN 41 = Q0 ;
+      PIN 40 = Q1 ;
+      PIN 39 = Q2 ;
+      PIN 37 = XOR4 ;
+
+      MID.D  = A0 & A1 ;
+      MID.AR = RST ;
+      Q0.T   = 'b'1 ;
+      Q0.CE  = EN ;
+      Q0.AR  = RST ;
+      Q1.D   = MID ;
+      Q1.AP  = SET ;
+      Q2.D   = A2 ;
+      Q2.CK  = AUX_CLK ;
+      /* 4-variable XOR expands to 8 product terms -> uses cascade expander (>5 direct PTs) */
+      XOR4   = A0 $ A1 $ A2 $ A3 ;
+    `;
+    const res = compileCuplProject(cpldSrc, 'ATF1504AS');
+    expect(res.success).toBe(true);
+    expect(res.compiledModel?.isCpld).toBe(true);
+    expect(res.compiledModel?.olmcs.some((o) => o.isBuriedNode && o.signalName === 'MID')).toBe(true);
+    expect(res.fitResult?.olmcs.some((o) => o.isBuriedNode && o.signalName === 'MID')).toBe(true);
+    const xorFit = res.fitResult?.olmcs.find((o) => o.signalName === 'XOR4');
+    expect(xorFit).toBeDefined();
+    expect(xorFit!.dataProductTerms.length).toBe(8);
+    expect((xorFit!.cascadeExpandersUsed ?? 0)).toBeGreaterThan(0);
+
+    // Reject CPLD-only extensions on GAL16V8D
+    const badGalNode = compileCuplProject(`Device g16v8;\nPIN 2 = A;\nPIN 19 = Y;\nNODE N1;\nN1 = A;\nY = N1;`, 'GAL16V8D');
+    expect(badGalNode.success).toBe(false);
+    expect(badGalNode.diagnostics.some((d) => /NODE/i.test(d.message))).toBe(true);
+
+    const badGalT = compileCuplProject(`Device g22v10;\nPIN 1 = CLK;\nPIN 23 = Q;\nQ.T = 'b'1;`, 'GAL22V10D');
+    expect(badGalT.success).toBe(false);
+    expect(badGalT.diagnostics.some((d) => /\.T/i.test(d.message))).toBe(true);
+
+    // Reject .SP on ATF1504AS with hint for .AP
+    const badCpldSp = compileCuplProject(`Device f1504as;\nPIN 43 = CLK;\nPIN 4 = S;\nPIN 41 = Q;\nQ.D = 'b'1;\nQ.SP = S;`, 'ATF1504AS');
+    expect(badCpldSp.success).toBe(false);
+    expect(badCpldSp.diagnostics.some((d) => /\.AP/i.test(d.message))).toBe(true);
+  });
+
+  it('simulates CPLD NODE, .T toggle, .CE clock enable, .AR/.AP, custom .CK, and truth tables', () => {
+    const src = `
+      Device f1504as ;
+      PIN 43 = CLK ;
+      PIN 4  = EN ;
+      PIN 5  = RST ;
+      PIN 6  = SET ;
+      PIN 8  = ALT_CLK ;
+      PIN 9  = D_ALT ;
+      NODE MID ;
+      PIN 41 = QT ;
+      PIN 40 = QP ;
+      PIN 39 = QALT ;
+
+      MID.D   = !MID ;
+      MID.AR  = RST ;
+      QT.T    = MID ;
+      QT.CE   = EN ;
+      QT.AR   = RST ;
+      QP.D    = 'b'0 ;
+      QP.AP   = SET ;
+      QALT.D  = D_ALT ;
+      QALT.CK = ALT_CLK ;
+    `;
+    const compiled = compileCuplProject(src, 'ATF1504AS');
+    expect(compiled.success).toBe(true);
+
+    const engine = new DigitalSimulationEngine({
+      deviceId: 'ATF1504AS',
+      speedGrade: '-10',
+      compiledModel: compiled.compiledModel!,
+      components: [
+        { id: 'u1', type: 'gal_chip', label: 'CPLD1', x: 0, y: 0, props: {} },
+        { id: 'clk', type: 'clock', label: 'CLK', x: 0, y: 0, props: { frequency: 10, unit: 'MHz', initialLevel: '0', enabled: true } },
+        { id: 'sw_en', type: 'switch', label: 'EN', x: 0, y: 0, props: { value: '1' } },
+        { id: 'sw_rst', type: 'switch', label: 'RST', x: 0, y: 0, props: { value: '0' } },
+        { id: 'sw_set', type: 'switch', label: 'SET', x: 0, y: 0, props: { value: '0' } },
+        { id: 'sw_aclk', type: 'switch', label: 'ALT_CLK', x: 0, y: 0, props: { value: '0' } },
+        { id: 'sw_dalt', type: 'switch', label: 'D_ALT', x: 0, y: 0, props: { value: '1' } },
+      ],
+      wires: [
+        { id: 'w1', name: 'CLK', from: { componentId: 'clk', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '43' } },
+        { id: 'w2', name: 'EN', from: { componentId: 'sw_en', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '4' } },
+        { id: 'w3', name: 'RST', from: { componentId: 'sw_rst', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '5' } },
+        { id: 'w4', name: 'SET', from: { componentId: 'sw_set', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '6' } },
+        { id: 'w5', name: 'ALT_CLK', from: { componentId: 'sw_aclk', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '8' } },
+        { id: 'w6', name: 'D_ALT', from: { componentId: 'sw_dalt', pinId: 'OUT' }, to: { componentId: 'u1', pinId: '9' } },
+        { id: 'w7', name: 'QT', from: { componentId: 'u1', pinId: '41' }, to: { componentId: 'u1', pinId: '41' } },
+      ],
+      buses: [],
+      mode: 'ideal',
+      referenceClockId: 'clk',
+      testSteps: [],
+      assertions: [],
+    });
+
+    // Cycle 1: MID 0 -> 1, QT sees old MID=0 -> stays 0
+    engine.stepRisingEdge();
+    expect(engine.getSnapshot().wireStates['MID']).toBe('1');
+    expect(engine.getSnapshot().pinStates['u1:41']).toBe('0');
+
+    // Cycle 2: MID 1 -> 0, QT sees old MID=1 & EN=1 -> toggles 0 -> 1
+    engine.stepRisingEdge();
+    expect(engine.getSnapshot().wireStates['MID']).toBe('0');
+    expect(engine.getSnapshot().pinStates['u1:41']).toBe('1');
+
+    // Disable EN=0, advance 2 edges -> QT stays latched at 1 even when MID=1
+    engine.setSwitchValue('sw_en', '0');
+    engine.runCycles(2);
+    expect(engine.getSnapshot().pinStates['u1:41']).toBe('1');
+
+    // Async .AP sets QP=1 immediately
+    engine.setSwitchValue('sw_set', '1');
+    expect(engine.getSnapshot().pinStates['u1:40']).toBe('1');
+
+    // Async .AR resets QT=0 immediately
+    engine.setSwitchValue('sw_rst', '1');
+    expect(engine.getSnapshot().pinStates['u1:41']).toBe('0');
+    expect(engine.getSnapshot().wireStates['MID']).toBe('0');
+
+    // Custom .CK on ALT_CLK latches D_ALT=1 into QALT on rising edge of ALT_CLK
+    engine.setSwitchValue('sw_aclk', '1');
+    expect(engine.getSnapshot().pinStates['u1:39']).toBe('1');
+
+    // Truth table generator works on CPLD model including NODE columns
+    const tt = generateTruthTable(compiled.compiledModel!);
+    expect(tt.rows.length).toBeGreaterThan(0);
+    expect(tt.outputs.some((o) => o.label === 'MID')).toBe(true);
+  });
+
+  it('exports orientational CPLD JEDEC with @CPLD_META round-trip and rejects external binary ATF JEDEC', () => {
+    const src = `
+      Name     META_1504 ;
+      Device   f1504as ;
+      PIN 43 = CLK ;
+      PIN 4  = A ;
+      NODE B_REG ;
+      PIN 41 = Y ;
+      B_REG.D = A ;
+      Y = B_REG ;
+    `;
+    const compiled = compileCuplProject(src, 'ATF1504AS');
+    expect(compiled.success).toBe(true);
+    expect(compiled.jedec?.isOrientational).toBe(true);
+    expect(compiled.jedec?.totalFuses).toBe(20480);
+    expect(compiled.jedec?.rawText).toContain('ORIENTACNI_JEDEC');
+    expect(compiled.jedec?.rawText).toContain('@CPLD_META');
+
+    const parsed = parseJedecText(compiled.jedec!.rawText, 'ATF1504AS');
+    expect(parsed.diagnostics.filter((d) => d.severity === 'error')).toHaveLength(0);
+    expect(parsed.jedec?.isOrientational).toBe(true);
+    expect(parsed.jedec?.notes.some((n) => n.includes('B_REG'))).toBe(true);
+
+    const restored = buildCompiledModelFromJedec(parsed.jedec!);
+    expect(restored.isCpld).toBe(true);
+    expect(restored.olmcs.some((o) => o.isBuriedNode && o.signalName === 'B_REG')).toBe(true);
+
+    const decompiled = decompileJedecToCupl(parsed.jedec!, restored, 'META_1504');
+    expect(decompiled).toContain('NODE');
+    expect(decompiled).toContain('B_REG.D = A');
+
+    // External binary ATF1504 JEDEC without @CPLD_META should produce an explicit explanatory error
+    const externalBinaryJedec = `
+      NOTE Atmel Fitter ATF1504AS*
+      QP44*
+      QF20480*
+      L00000 11111111111111111111111111111111*
+      C0000*
+    `;
+    const badExternal = parseJedecText(externalBinaryJedec, 'ATF1504AS');
+    expect(badExternal.diagnostics.some((d) => d.severity === 'error' && /nezveřejnil/i.test(d.message))).toBe(true);
+  });
+
+  it('verifies ATF1504AS counter and ATF1508AS bus/FSM example runtime behavior', () => {
+    const examples = createExampleProjects();
+    const ex1504 = examples.find((p) => p.id === 'example-atf1504-counter')!;
+    const c1504 = compileCuplProject(ex1504.cuplSource, ex1504.deviceId);
+    expect(c1504.success).toBe(true);
+
+    const eng1504 = new DigitalSimulationEngine({
+      deviceId: ex1504.deviceId,
+      speedGrade: ex1504.speedGrade,
+      compiledModel: c1504.compiledModel!,
+      components: ex1504.components,
+      wires: ex1504.wires,
+      buses: ex1504.buses,
+      mode: 'timing',
+      referenceClockId: ex1504.referenceClockId,
+      testSteps: ex1504.testSteps,
+      assertions: ex1504.assertions,
+    });
+    const res1504 = eng1504.runCycles(8);
+    expect(res1504.haltedOnViolation).toBe(false);
+    expect(eng1504.getSnapshot().violations).toHaveLength(0);
+    // After 8 cycles (with initial 0 -> 8 mod 16 = 8 -> Q3=1, Q2=0, Q1=0, Q0=0)
+    expect(eng1504.getSnapshot().wireStates['Q3']).toBe('1');
+    expect(eng1504.getSnapshot().wireStates['Q2']).toBe('0');
+
+    const ex1508 = examples.find((p) => p.id === 'example-atf1508-bus-fsm')!;
+    const c1508 = compileCuplProject(ex1508.cuplSource, ex1508.deviceId);
+    expect(c1508.success).toBe(true);
+
+    const eng1508 = new DigitalSimulationEngine({
+      deviceId: ex1508.deviceId,
+      speedGrade: ex1508.speedGrade,
+      compiledModel: c1508.compiledModel!,
+      components: ex1508.components,
+      wires: ex1508.wires,
+      buses: ex1508.buses,
+      mode: 'timing',
+      referenceClockId: ex1508.referenceClockId,
+      testSteps: ex1508.testSteps,
+      assertions: ex1508.assertions,
+    });
+    const res1508 = eng1508.runCycles(6);
+    expect(res1508.haltedOnViolation).toBe(false);
+    expect(eng1508.getSnapshot().violations).toHaveLength(0);
+    expect(eng1508.getSnapshot().wireStates['ROM_CS']).toBe('0');
+  });
+});
+
+

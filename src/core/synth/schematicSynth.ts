@@ -376,7 +376,9 @@ export function synthesizeSubgraphToGal(params: {
                 ? rule.inputs
                 : rule.kind === 'decoder'
                   ? [...rule.enables.map((e) => e.pin), ...rule.selectPins]
-                  : [rule.enablePin, ...rule.pairs.flatMap(([a, b]) => [a, b])];
+                  : rule.kind === 'mux8'
+                    ? [rule.enablePin, ...rule.selectPins, ...rule.dataPins]
+                    : [rule.enablePin, ...rule.pairs.flatMap(([a, b]) => [a, b])];
             isUsedStandaloneOutput = inputPins.some((ip) => {
               const inet = endpointToNet.get(`${comp.id}:${ip}`);
               return Boolean(inet && inet.endpoints.length > 1);
@@ -619,6 +621,27 @@ export function synthesizeSubgraphToGal(params: {
         }
         const activeExpr = terms.join(' & ');
         res = rule.activeLowOutput ? `!(${activeExpr})` : activeExpr;
+      } else if (rule.kind === 'mux8') {
+        const enExpr = buildInputExpr(compId, String(rule.enablePin), nextVisit);
+        if (!enExpr) return null;
+        const enLit = rule.enableActiveLow ? (enExpr.includes(' ') ? `!(${enExpr})` : `!${enExpr}`) : enExpr;
+        const selExprs: string[] = [];
+        for (const sp of rule.selectPins) {
+          const se = buildInputExpr(compId, String(sp), nextVisit);
+          if (!se) return null;
+          selExprs.push(se);
+        }
+        const terms: string[] = [];
+        for (let idx = 0; idx < rule.dataPins.length; idx++) {
+          const de = buildInputExpr(compId, String(rule.dataPins[idx]), nextVisit);
+          if (!de) return null;
+          const selLits = selExprs.map((se, bit) =>
+            ((idx >> bit) & 1) === 1 ? se : se.includes(' ') ? `!(${se})` : `!${se}`
+          );
+          terms.push(`(${enLit} & ${selLits.join(' & ')} & ${de})`);
+        }
+        const raw = terms.join(' # ');
+        res = rule.inverted ? `!(${raw})` : raw;
       } else {
         // 74HCT688 eq_comparator: /P=Q is HIGH when /G is HIGH OR any pair differs (Pi $ Qi)
         const enExpr = buildInputExpr(compId, String(rule.enablePin), nextVisit);
@@ -698,10 +721,13 @@ export function synthesizeSubgraphToGal(params: {
   const boundaryPins: SynthesisBoundaryPin[] = [];
   const usedPins = new Set<number>();
 
+  const gclkPin =
+    targetDeviceId === 'ATF1504AS' ? 43 : targetDeviceId === 'ATF1508AS' ? 83 : 1;
+
   if (clockList.length === 1) {
-    usedPins.add(1);
+    usedPins.add(gclkPin);
     boundaryPins.push({
-      pin: 1,
+      pin: gclkPin,
       signalName: clockList[0].signalName,
       direction: 'clock',
       externalEndpoint: clockList[0].externalEndpoint,
@@ -716,8 +742,8 @@ export function synthesizeSubgraphToGal(params: {
       if (p.role === 'in') return true;
       if (p.role === 'clock_in') return !hasDff;
       if (p.role === 'oe_in') {
-        // In GAL16V8 registered mode pin 11 is /OE (not usable in equations)
-        if (targetDeviceId === 'GAL16V8D' && hasDff) return false;
+        // In GAL16V8/GAL20V8 registered mode pin 11/13 is /OE (not usable in equations)
+        if ((targetDeviceId === 'GAL16V8D' || targetDeviceId === 'GAL20V8D') && hasDff) return false;
         return true;
       }
       return false;
@@ -811,7 +837,16 @@ export function synthesizeSubgraphToGal(params: {
 
   // Sort boundaryPins by physical pin for clean CUPL readability
   const sortedPins = [...boundaryPins].sort((a, b) => a.pin - b.pin);
-  const cuplDeviceTag = targetDeviceId === 'GAL16V8D' ? 'g16v8' : 'g22v10';
+  const cuplDeviceTag =
+    targetDeviceId === 'GAL16V8D'
+      ? 'g16v8'
+      : targetDeviceId === 'GAL20V8D'
+        ? 'g20v8'
+        : targetDeviceId === 'GAL22V10D'
+          ? 'g22v10'
+          : targetDeviceId === 'ATF1504AS'
+            ? 'f1504as'
+            : 'f1508as';
   const pinLines = sortedPins.map((bp) => `PIN ${bp.pin.toString().padStart(2, ' ')} = ${bp.signalName};`);
 
   const cuplSource = [

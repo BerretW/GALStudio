@@ -1,6 +1,6 @@
 export type LogicValue = '0' | '1' | 'Z' | 'X';
 
-export type DeviceId = 'GAL16V8D' | 'GAL22V10D' | 'GAL20V8D';
+export type DeviceId = 'GAL16V8D' | 'GAL22V10D' | 'GAL20V8D' | 'ATF1504AS' | 'ATF1508AS';
 
 export type PinRole = 'power' | 'clock_in' | 'oe_in' | 'in' | 'io';
 
@@ -15,12 +15,17 @@ export interface PinSpec {
   powerRail?: 'VCC' | 'GND';
   supportsClock?: boolean;
   supportsGlobalOE?: boolean;
+  labIndex?: number;
+  jtagRole?: 'TDI' | 'TMS' | 'TCK' | 'TDO';
+  globalClockNum?: 1 | 2 | 3;
+  globalOeNum?: 1 | 2;
 }
 
 export interface OlmcSpec {
   index: number;
   pin: number;
   maxDataProductTerms: number;
+  maxCascadeProductTerms?: number;
   hasDedicatedOeProductTerm: boolean;
   supportsRegistered: boolean;
   supportsCombinational: boolean;
@@ -29,6 +34,9 @@ export interface OlmcSpec {
   andRowStart: number;
   /** Total rows in AND matrix for this OLMC (including OE row if dedicated) */
   andRowCount: number;
+  labIndex?: number;
+  macrocellName?: string;
+  isBuriedOnly?: boolean;
 }
 
 export interface DeviceTimingSpec {
@@ -54,7 +62,7 @@ export interface DeviceProfile {
   displayName: string;
   variant: string;
   revision: string;
-  packageType: 'DIP20' | 'DIP24';
+  packageType: 'DIP20' | 'DIP24' | 'PLCC44' | 'PLCC84';
   pinCount: number;
   verificationStatus: VerificationStatus;
   verificationNote: string;
@@ -66,6 +74,13 @@ export interface DeviceProfile {
   hasGlobalModes: boolean;
   supportsAsyncReset: boolean;
   supportsSyncPreset: boolean;
+  isCpld?: boolean;
+  labCount?: number;
+  macrocellsPerLab?: number;
+  supportsBuriedNodes?: boolean;
+  supportsTFlipFlop?: boolean;
+  supportsPerMacrocellControl?: boolean;
+  supportedSpeedGrades?: ReadonlyArray<'-5' | '-7' | '-10' | '-15' | '-25'>;
   timing: DeviceTimingSpec;
 }
 
@@ -124,7 +139,7 @@ export type BooleanExpr =
 
 export interface CuplEquation {
   target: string;
-  extension?: 'D' | 'OE' | 'AR' | 'SP';
+  extension?: 'D' | 'T' | 'OE' | 'AR' | 'SP' | 'AP' | 'CK' | 'CE';
   expr: BooleanExpr;
   rawExprText: string;
   location: SourceLocation;
@@ -155,7 +170,7 @@ export interface ProductTerm {
 
 export interface LogicEquationIR {
   target: string;
-  extension: 'COMB' | 'D' | 'OE' | 'AR' | 'SP';
+  extension: 'COMB' | 'D' | 'T' | 'OE' | 'AR' | 'SP' | 'AP' | 'CK' | 'CE';
   /** Sum-of-Products terms in canonical positive-logic coordinates */
   sopTerms: ProductTerm[];
   /** Original declared active-low polarity on the pin if applicable */
@@ -194,11 +209,38 @@ export interface FittedOlmcConfig {
   oeProductTerms: ProductTerm[];
   hasFeedback: boolean;
   equationSummary: string;
+  /** CPLD extensions */
+  isBuriedNode?: boolean;
+  labIndex?: number;
+  macrocellName?: string;
+  registerType?: 'NONE' | 'D' | 'T';
+  cascadeExpandersUsed?: number;
+  cpldArTerms?: ProductTerm[];
+  cpldApTerms?: ProductTerm[];
+  cpldCkTerms?: ProductTerm[];
+  cpldCeTerms?: ProductTerm[];
+  ckSummary?: string;
+  ceSummary?: string;
+  arSummary?: string;
+  apSummary?: string;
+}
+
+export interface CpldLabUtilization {
+  labIndex: number;
+  labName: string;
+  usedMacrocells: number;
+  totalMacrocells: number;
+  usedIo: number;
+  usedNodes: number;
+  usedProductTerms: number;
+  maxProductTerms: number;
+  expandersUsed: number;
 }
 
 export interface FitResult {
   success: boolean;
   deviceId: DeviceId;
+  isCpld?: boolean;
   globalMode?: Gal16v8Mode;
   pinAssignments: Array<{
     pin: number;
@@ -209,6 +251,7 @@ export interface FitResult {
   olmcs: FittedOlmcConfig[];
   arProductTerms: ProductTerm[];
   spProductTerms: ProductTerm[];
+  labUtilization?: CpldLabUtilization[];
   diagnostics: Diagnostic[];
   utilization: {
     usedOlmcs: number;
@@ -217,6 +260,8 @@ export interface FitResult {
     totalProductTerms: number;
     usedPins: number;
     totalLogicPins: number;
+    usedNodes?: number;
+    totalNodes?: number;
   };
 }
 
@@ -231,14 +276,26 @@ export interface JedecData {
   notes: string[];
   rawText: string;
   verificationStatus: VerificationStatus;
+  isOrientational?: boolean;
+}
+
+export interface CpldMacrocellTerms {
+  dataTerms: ProductTerm[];
+  oeTerms?: ProductTerm[];
+  arTerms?: ProductTerm[];
+  apTerms?: ProductTerm[];
+  ckTerms?: ProductTerm[];
+  ceTerms?: ProductTerm[];
 }
 
 /**
- * Target-compiled runtime model of a GAL chip used by the simulator.
+ * Target-compiled runtime model of a GAL/CPLD chip used by the simulator.
  * Can be produced either by the compiler+fitter+JEDEC pipeline OR reconstructed directly from an imported JEDEC file.
  */
 export interface CompiledGalModel {
   deviceId: DeviceId;
+  isCpld?: boolean;
+  isOrientational?: boolean;
   origin: 'compiled-cupl' | 'imported-jedec';
   globalMode?: Gal16v8Mode;
   pinNames: Record<number, string>;
@@ -263,6 +320,12 @@ export interface CompiledGalModel {
     dataRowActive: boolean[];
     oeRowActive: boolean[];
     hasFeedback: boolean;
+    signalName?: string;
+    isBuriedNode?: boolean;
+    labIndex?: number;
+    macrocellName?: string;
+    registerType?: 'NONE' | 'D' | 'T';
+    cpldTerms?: CpldMacrocellTerms;
   }>;
   arRows: boolean[][];
   arRowActive: boolean[];
@@ -296,12 +359,14 @@ export type VirtualComponentType =
   | 'gate_not'
   | 'gate_dff'
   | 'switch'
+  | 'dip_switch'
   | 'button'
   | 'clock'
   | 'hex_generator'
   | 'binary_counter'
   | 'led'
   | 'led_bar'
+  | 'seven_segment'
   | 'hex_display'
   | 'logic_probe'
   | 'constant';
@@ -311,10 +376,14 @@ export type Ic74xxId =
   | '74HCT04'
   | '74HCT08'
   | '74HCT32'
+  | '74HCT74'
   | '74HCT86'
   | '74HCT138'
   | '74HCT139'
+  | '74HCT151'
+  | '74HCT161'
   | '74HCT244'
+  | '74HCT573'
   | '74HCT688';
 
 export interface IcPinModel {
@@ -348,6 +417,15 @@ export type IcOutputRule =
       enables: Array<{ pin: number; activeHigh: boolean }>;
       selectPins: number[];
       matchCode: number;
+    }
+  | {
+      kind: 'mux8';
+      outputPin: number;
+      inverted: boolean;
+      enablePin: number;
+      enableActiveLow: boolean;
+      selectPins: [number, number, number];
+      dataPins: number[];
     };
 
 export interface IcModelProfile {

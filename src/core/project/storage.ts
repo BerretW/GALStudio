@@ -107,8 +107,30 @@ export async function deleteProject(id: string): Promise<void> {
   }
 }
 
-export function createBlankProject(name: string, deviceId: DeviceId): ProjectData {
-  const profile = getDeviceProfile(deviceId);
+function getCuplDeviceTag(deviceId: DeviceId): string {
+  switch (deviceId) {
+    case 'GAL16V8D':
+      return 'g16v8';
+    case 'GAL20V8D':
+      return 'g20v8';
+    case 'GAL22V10D':
+      return 'g22v10';
+    case 'ATF1504AS':
+      return 'f1504as';
+    case 'ATF1508AS':
+      return 'f1508as';
+  }
+}
+
+export function createBlankProject(
+  name: string,
+  deviceId: DeviceId,
+  speedGrade: ProjectData['speedGrade'] = '-15'
+): ProjectData {
+  const isCpld = deviceId === 'ATF1504AS' || deviceId === 'ATF1508AS';
+  const effectiveSpeed =
+    isCpld && (!speedGrade || speedGrade === '-5') ? '-10' : speedGrade;
+  const profile = getDeviceProfile(deviceId, effectiveSpeed);
   const rawCuplName = name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -118,61 +140,65 @@ export function createBlankProject(name: string, deviceId: DeviceId): ProjectDat
     !rawCuplName || /^[0-9]/.test(rawCuplName)
       ? `Design_${rawCuplName || 'New'}`
       : rawCuplName;
-  const cuplTemplate =
+  const shortDev = getCuplDeviceTag(deviceId);
+  const partPrefix =
     deviceId === 'GAL16V8D'
-      ? `Name     ${safeCuplName} ;
-Partno   GAL16V8-01 ;
-Date     2026-12-09 ;
+      ? 'GAL16V8'
+      : deviceId === 'GAL20V8D'
+        ? 'GAL20V8'
+        : deviceId === 'GAL22V10D'
+          ? 'GAL22V10'
+          : deviceId;
+  const clkPin =
+    deviceId === 'ATF1504AS' ? '43' : deviceId === 'ATF1508AS' ? '83' : '1';
+  const inPinA = isCpld ? '4' : '2';
+  const inPinB = isCpld ? '5' : '3';
+  const outPin =
+    deviceId === 'GAL16V8D'
+      ? '19'
+      : deviceId === 'GAL20V8D'
+        ? '22'
+        : deviceId === 'GAL22V10D'
+          ? '23'
+          : '6';
+  const cuplTemplate = `Name     ${safeCuplName} ;
+Partno   ${partPrefix}-01 ;
+Date     2026-12-10 ;
 Rev      1.0 ;
 Designer User ;
 Company  Local Lab ;
-Device   g16v8 ;
+Device   ${shortDev} ;
 
-PIN 1    = CLK ;
-PIN 2    = A ;
-PIN 3    = B ;
-PIN 19   = Y ;
-
-Y = A & B ;
-`
-      : `Name     ${safeCuplName} ;
-Partno   GAL22V10-01 ;
-Date     2026-12-09 ;
-Rev      1.0 ;
-Designer User ;
-Company  Local Lab ;
-Device   g22v10 ;
-
-PIN 1    = CLK ;
-PIN 2    = A ;
-PIN 3    = B ;
-PIN 23   = Y ;
+PIN ${clkPin.padEnd(4, ' ')} = CLK ;
+PIN ${inPinA.padEnd(4, ' ')} = A ;
+PIN ${inPinB.padEnd(4, ' ')} = B ;
+PIN ${outPin.padEnd(4, ' ')} = Y ;
 
 Y = A & B ;
 `;
 
-  const outPin = deviceId === 'GAL16V8D' ? '19' : '23';
   return {
     schemaVersion: 1,
     id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name,
     description: `Nový projekt pro ${profile.displayName} (${profile.packageType}).`,
     deviceId,
+    speedGrade: effectiveSpeed,
     cuplSource: cuplTemplate,
     simulationSourceMode: 'cupl',
     simulationMode: 'ideal',
     referenceClockId: 'clk_1',
     components: [
-      { id: 'gal_1', type: 'gal_chip', label: `U1 (${profile.id})`, x: 420, y: 110, props: {} },
-      { id: 'clk_1', type: 'clock', label: 'CLK', x: 110, y: 80, props: { frequency: 4, unit: 'MHz', dutyCycle: 50, initialLevel: '0', enabled: true } },
-      { id: 'sw_a', type: 'switch', label: 'A', x: 110, y: 165, props: { value: '0', allowZ: false } },
-      { id: 'sw_b', type: 'switch', label: 'B', x: 110, y: 240, props: { value: '0', allowZ: false } },
-      { id: 'led_y', type: 'led', label: 'Y', x: 760, y: 130, props: { activeLevel: '1', color: 'green' } },
+      { id: 'gal_1', type: 'gal_chip', label: `U1 (${profile.id})`, x: isCpld ? 380 : 420, y: 120, props: {} },
+      { id: 'clk_1', type: 'clock', label: 'CLK', x: 90, y: 80, props: { frequency: 4, unit: 'MHz', dutyCycle: 50, initialLevel: '0', enabled: true } },
+      { id: 'sw_a', type: 'switch', label: 'A', x: 90, y: 170, props: { value: '0', allowZ: false } },
+      { id: 'sw_b', type: 'switch', label: 'B', x: 90, y: 250, props: { value: '0', allowZ: false } },
+      { id: 'led_y', type: 'led', label: 'Y', x: 820, y: 140, props: { activeLevel: '1', color: 'green' } },
     ],
     wires: [
-      { id: 'w1', name: 'CLK', from: { componentId: 'clk_1', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '1' } },
-      { id: 'w2', name: 'A', from: { componentId: 'sw_a', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '2' } },
-      { id: 'w3', name: 'B', from: { componentId: 'sw_b', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: '3' } },
+      { id: 'w1', name: 'CLK', from: { componentId: 'clk_1', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: clkPin } },
+      { id: 'w2', name: 'A', from: { componentId: 'sw_a', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: inPinA } },
+      { id: 'w3', name: 'B', from: { componentId: 'sw_b', pinId: 'OUT' }, to: { componentId: 'gal_1', pinId: inPinB } },
       { id: 'w4', name: 'Y', from: { componentId: 'gal_1', pinId: outPin }, to: { componentId: 'led_y', pinId: 'IN' } },
     ],
     buses: [],
@@ -189,7 +215,7 @@ Y = A & B ;
 }
 
 export function updateCuplDeviceHeader(cuplSource: string, targetDeviceId: DeviceId): string {
-  const shortDev = targetDeviceId === 'GAL16V8D' ? 'g16v8' : 'g22v10';
+  const shortDev = getCuplDeviceTag(targetDeviceId);
   if (/^\s*Device\s+[^;]*;/im.test(cuplSource)) {
     return cuplSource.replace(/^(\s*Device\s+)[^;]*(;)/im, `$1${shortDev} $2`);
   }
@@ -242,13 +268,22 @@ export function checkDeviceSwitchCompatibility(
     } else if (spec && spec.role !== 'io') {
       const assignedAsOutput = new RegExp(`(^|\\n)\\s*${sigName}(?:\\.[A-Za-z]+)?\\s*=`, 'm').test(project.cuplSource);
       if (assignedAsOutput) {
-        issues.push(`CUPL přiřazuje výstupní rovnici pro '${sigName}' na pin ${p}, který na ${targetProfile.displayName} nemá makrobuňku OLMC.`);
+        issues.push(`CUPL přiřazuje výstupní rovnici pro '${sigName}' na pin ${p}, který na ${targetProfile.displayName} nemá makrobuňku OLMC/MC.`);
       }
     }
   }
 
-  if (!targetProfile.supportsAsyncReset && /\.(AR|SP)\b/i.test(project.cuplSource)) {
-    issues.push(`CUPL používá .AR nebo .SP, které nejsou na ${targetProfile.displayName} podporovány.`);
+  if (!targetProfile.supportsBuriedNodes && /^\s*NODE\b/im.test(project.cuplSource)) {
+    issues.push(`CUPL používá deklaraci NODE (vnitřní makrobuňky), kterou ${targetProfile.displayName} nepodporuje.`);
+  }
+  if (!targetProfile.isCpld && /\.(T|AP|CK|CE)\b/i.test(project.cuplSource)) {
+    issues.push(`CUPL používá CPLD přípony (.T, .AP, .CK, .CE), které nejsou na ${targetProfile.displayName} podporovány.`);
+  }
+  if (!targetProfile.supportsAsyncReset && /\.AR\b/i.test(project.cuplSource)) {
+    issues.push(`CUPL používá .AR, které není na ${targetProfile.displayName} podporováno.`);
+  }
+  if (!targetProfile.supportsSyncPreset && /\.SP\b/i.test(project.cuplSource)) {
+    issues.push(`CUPL používá .SP, které není na ${targetProfile.displayName} podporováno.`);
   }
   if (project.importedJedecText) {
     issues.push(`Projekt obsahuje importovaný JEDEC pro ${project.deviceId}, který není kompatibilní s ${targetDeviceId}.`);
@@ -258,16 +293,19 @@ export function checkDeviceSwitchCompatibility(
 }
 
 /**
- * Explicit user-confirmed migration when switching project GAL chip despite pin/resource differences.
+ * Explicit user-confirmed migration when switching project GAL/CPLD chip despite pin/resource differences.
  */
 export function migrateProjectDevice(
   project: ProjectData,
   targetDeviceId: DeviceId,
   mode: 'keep_cupl_strip_bad_wires' | 'reset_to_template'
 ): ProjectData {
-  const targetProfile = getDeviceProfile(targetDeviceId);
+  const isTargetCpld = targetDeviceId === 'ATF1504AS' || targetDeviceId === 'ATF1508AS';
+  const nextSpeed =
+    isTargetCpld && project.speedGrade === '-5' ? '-10' : project.speedGrade;
+  const targetProfile = getDeviceProfile(targetDeviceId, nextSpeed);
   if (mode === 'reset_to_template') {
-    const blank = createBlankProject(project.name, targetDeviceId);
+    const blank = createBlankProject(project.name, targetDeviceId, nextSpeed ?? '-15');
     return {
       ...blank,
       id: project.id,
@@ -298,9 +336,17 @@ export function migrateProjectDevice(
 
   const nextComponents = project.components.map((c) => {
     if (primaryGal && c.id === primaryGal.id) {
+      const shortTarget =
+        targetDeviceId === 'GAL16V8D'
+          ? 'GAL16V8'
+          : targetDeviceId === 'GAL20V8D'
+            ? 'GAL20V8'
+            : targetDeviceId === 'GAL22V10D'
+              ? 'GAL22V10'
+              : targetDeviceId;
       const updatedLabel = c.label
-        .replace(/GAL16V8D|GAL22V10D/g, targetDeviceId)
-        .replace(/GAL16V8|GAL22V10/g, targetDeviceId === 'GAL16V8D' ? 'GAL16V8' : 'GAL22V10');
+        .replace(/GAL16V8D|GAL20V8D|GAL22V10D|ATF1504AS|ATF1508AS/g, targetDeviceId)
+        .replace(/GAL16V8|GAL20V8|GAL22V10/g, shortTarget);
       return {
         ...c,
         label: updatedLabel,
@@ -313,6 +359,7 @@ export function migrateProjectDevice(
   return {
     ...project,
     deviceId: targetDeviceId,
+    speedGrade: nextSpeed,
     cuplSource: updateCuplDeviceHeader(project.cuplSource, targetDeviceId),
     importedJedecText: null,
     simulationSourceMode: 'cupl',
@@ -332,7 +379,13 @@ export function importProjectFromJson(raw: string): { project?: ProjectData; err
     if (parsed.schemaVersion !== 1 || !parsed.deviceId || !parsed.cuplSource || !Array.isArray(parsed.components)) {
       return { error: 'Neplatný formát souboru projektu GAL Studio (očekávána schemaVersion: 1).' };
     }
-    if (parsed.deviceId !== 'GAL16V8D' && parsed.deviceId !== 'GAL22V10D') {
+    if (
+      parsed.deviceId !== 'GAL16V8D' &&
+      parsed.deviceId !== 'GAL20V8D' &&
+      parsed.deviceId !== 'GAL22V10D' &&
+      parsed.deviceId !== 'ATF1504AS' &&
+      parsed.deviceId !== 'ATF1508AS'
+    ) {
       return { error: `Nepodporovaný typ obvodu '${parsed.deviceId}'.` };
     }
     return {
