@@ -297,7 +297,7 @@ export class DigitalSimulationEngine {
         }
         case 'gal_chip': {
           const eff = getEffectiveGalConfig(comp, this.deviceId, this.compiledModel);
-          const chipProfile = getDeviceProfile(eff.deviceId);
+          const chipProfile = getDeviceProfile(eff.deviceId, eff.speedGrade);
           // Initialize GAL register flip-flops to unasserted physical state (or X if unprogrammed)
           const qArr: LogicValue[] = new Array(chipProfile.olmcs.length).fill('0');
           if (eff.compiledModel) {
@@ -572,7 +572,7 @@ export class DigitalSimulationEngine {
         const eff = getEffectiveGalConfig(comp, this.deviceId, this.compiledModel);
         if (!eff.compiledModel) continue;
         const model = eff.compiledModel;
-        const profile = getDeviceProfile(eff.deviceId);
+        const profile = getDeviceProfile(eff.deviceId, eff.speedGrade);
         const tPD = this.mode === 'timing' ? profile.timing.tPD_ps : 0;
         const tCO = this.mode === 'timing' ? profile.timing.tCO_ps : 0;
         const tOE = this.mode === 'timing' ? profile.timing.tOE_ps : 0;
@@ -930,10 +930,16 @@ export class DigitalSimulationEngine {
     if (!comp) return;
     const active: LogicValue = comp.props.activeLevel === '0' ? '0' : '1';
     const idle: LogicValue = active === '1' ? '0' : '1';
-    const pulseNs = Math.max(1, Number(comp.props.pulseNs ?? 100));
+    const val = Number(comp.props.pulseValue ?? comp.props.pulseNs ?? 100);
+    const unit = String(comp.props.pulseUnit ?? 'ns');
+    let durationPs = val * 1000; // ns to ps
+    if (unit === 'us') durationPs = val * 1_000_000;
+    else if (unit === 'ms') durationPs = val * 1_000_000_000;
+    else if (unit === 's') durationPs = val * 1_000_000_000_000;
+
     this.drivers.set(`${comp.id}:OUT`, active);
     this.pushEvent({
-      timePs: this.timePs + Math.round(pulseNs * 1000),
+      timePs: this.timePs + Math.round(durationPs),
       kind: 'button_release',
       targetId: `${comp.id}:OUT`,
       payload: idle,

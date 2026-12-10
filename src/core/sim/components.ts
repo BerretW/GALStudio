@@ -11,18 +11,19 @@ export function getEffectiveGalConfig(
   comp: VirtualComponent,
   defaultDeviceId: DeviceId,
   defaultCompiledModel?: CompiledGalModel | null
-): { deviceId: DeviceId; compiledModel: CompiledGalModel | null } {
+): { deviceId: DeviceId; compiledModel: CompiledGalModel | null; speedGrade?: string } {
   const propDev = comp.props.deviceId;
   const deviceId: DeviceId =
-    propDev === 'GAL16V8D' || propDev === 'GAL22V10D' ? propDev : defaultDeviceId;
+    propDev === 'GAL16V8D' || propDev === 'GAL22V10D' || propDev === 'GAL20V8D' ? propDev : defaultDeviceId;
+  const speedGrade = typeof comp.props.speedGrade === 'string' ? comp.props.speedGrade : undefined;
   const propModel = comp.props.compiledModel as CompiledGalModel | undefined;
   if (propModel && propModel.deviceId === deviceId) {
-    return { deviceId, compiledModel: propModel };
+    return { deviceId, compiledModel: propModel, speedGrade };
   }
   if (defaultCompiledModel && defaultCompiledModel.deviceId === deviceId) {
-    return { deviceId, compiledModel: defaultCompiledModel };
+    return { deviceId, compiledModel: defaultCompiledModel, speedGrade };
   }
-  return { deviceId, compiledModel: null };
+  return { deviceId, compiledModel: null, speedGrade };
 }
 
 export function getComponentPins(

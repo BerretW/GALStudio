@@ -1203,7 +1203,7 @@ export function VirtualLab({
                       fontSize={11}
                       fontWeight={600}
                     >
-                      Pulz ({String(comp.props.pulseNs ?? 100)} ns)
+                      Pulz ({String(comp.props.pulseValue ?? comp.props.pulseNs ?? 100)} {String(comp.props.pulseUnit ?? 'ns')})
                     </text>
                   </g>
                 )}

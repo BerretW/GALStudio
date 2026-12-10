@@ -1,6 +1,6 @@
 export type LogicValue = '0' | '1' | 'Z' | 'X';
 
-export type DeviceId = 'GAL16V8D' | 'GAL22V10D';
+export type DeviceId = 'GAL16V8D' | 'GAL22V10D' | 'GAL20V8D';
 
 export type PinRole = 'power' | 'clock_in' | 'oe_in' | 'in' | 'io';
 
@@ -526,6 +526,7 @@ export interface ProjectData {
   name: string;
   description: string;
   deviceId: DeviceId;
+  speedGrade?: '-5' | '-7' | '-10' | '-15' | '-25';
   cuplSource: string;
   importedJedecText?: string | null;
   simulationSourceMode: 'cupl' | 'jedec';

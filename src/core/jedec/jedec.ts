@@ -409,15 +409,19 @@ export function parseJedecText(rawText: string, expectedDeviceId?: DeviceId): Je
   // GAL16V8: 2194 fuses, 20 pins
   // GAL22V10: 5892 fuses (with 64-bit UES) or 5828 fuses (without UES, e.g. WinCUPL p22v10), 24 pins
   let inferredDevice: DeviceId | null = null;
-  if (totalFuses === 2194 && (pinCount === 0 || pinCount === 20)) {
-    inferredDevice = 'GAL16V8D';
+  if (totalFuses === 2194) {
+    if (pinCount === 24) {
+      inferredDevice = 'GAL20V8D';
+    } else {
+      inferredDevice = 'GAL16V8D';
+    }
   } else if ((totalFuses === 5892 || totalFuses === 5828) && (pinCount === 0 || pinCount === 24)) {
     inferredDevice = 'GAL22V10D';
   } else {
     diagnostics.push({
       severity: 'error',
       stage: 'jedec',
-      message: `Nepodporovaná geometrie JEDEC (QF=${totalFuses}, QP=${pinCount}). Podporováno je pouze GAL16V8 (QF2194, QP20) a GAL22V10 (QF5892 nebo QF5828, QP24).`,
+      message: `Nepodporovaná geometrie JEDEC (QF=${totalFuses}, QP=${pinCount}). Podporováno je GAL16V8 (QF2194, QP20), GAL20V8 (QF2194, QP24) a GAL22V10 (QF5892 nebo QF5828, QP24).`,
     });
     return { diagnostics };
   }
@@ -516,7 +520,7 @@ export function buildCompiledModelFromJedec(
     return { fuses: row, active };
   };
 
-  if (jedec.deviceId === 'GAL16V8D') {
+  if (jedec.deviceId === 'GAL16V8D' || jedec.deviceId === 'GAL20V8D') {
     const syn = jedec.fuses[2192];
     const ac0 = jedec.fuses[2193];
     let globalMode: Gal16v8Mode = 'simple';
@@ -603,7 +607,7 @@ export function buildCompiledModelFromJedec(
     }
 
     return {
-      deviceId: 'GAL16V8D',
+      deviceId: jedec.deviceId,
       origin: 'imported-jedec',
       globalMode,
       pinNames,

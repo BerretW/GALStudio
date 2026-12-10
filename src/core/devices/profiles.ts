@@ -177,13 +177,109 @@ export const GAL22V10D_PROFILE: DeviceProfile = {
   },
 };
 
+function buildGal20v8Pins(): PinSpec[] {
+  const pins: PinSpec[] = [
+    { pin: 1, name: 'CLK/I1', role: 'clock_in', supportsClock: true },
+    { pin: 2, name: 'I2', role: 'in' },
+    { pin: 3, name: 'I3', role: 'in' },
+    { pin: 4, name: 'I4', role: 'in' },
+    { pin: 5, name: 'I5', role: 'in' },
+    { pin: 6, name: 'I6', role: 'in' },
+    { pin: 7, name: 'I7', role: 'in' },
+    { pin: 8, name: 'I8', role: 'in' },
+    { pin: 9, name: 'I9', role: 'in' },
+    { pin: 10, name: 'I10', role: 'in' },
+    { pin: 11, name: 'I11', role: 'in' },
+    { pin: 12, name: 'GND', role: 'power', isPower: true, powerRail: 'GND' },
+    { pin: 13, name: '/OE/I12', role: 'oe_in', supportsGlobalOE: true },
+    { pin: 14, name: 'I/O7', role: 'io', olmcIndex: 7 },
+    { pin: 15, name: 'I/O6', role: 'io', olmcIndex: 6 },
+    { pin: 16, name: 'I/O5', role: 'io', olmcIndex: 5 },
+    { pin: 17, name: 'I/O4', role: 'io', olmcIndex: 4 },
+    { pin: 18, name: 'I/O3', role: 'io', olmcIndex: 3 },
+    { pin: 19, name: 'I/O2', role: 'io', olmcIndex: 2 },
+    { pin: 20, name: 'I/O1', role: 'io', olmcIndex: 1 },
+    { pin: 21, name: 'I/O0', role: 'io', olmcIndex: 0 },
+    { pin: 22, name: 'I13', role: 'in' },
+    { pin: 23, name: 'I14', role: 'in' },
+    { pin: 24, name: 'VCC', role: 'power', isPower: true, powerRail: 'VCC' },
+  ];
+  return pins;
+}
+
+function buildGal20v8Olmcs(): OlmcSpec[] {
+  const pinMap = [21, 20, 19, 18, 17, 16, 15, 14];
+  return pinMap.map((pin, index) => ({
+    index,
+    pin,
+    maxDataProductTerms: 8,
+    hasDedicatedOeProductTerm: false,
+    supportsRegistered: true,
+    supportsCombinational: true,
+    supportsFeedback: true,
+    andRowStart: index * 8,
+    andRowCount: 8,
+  }));
+}
+
+export const GAL20V8D_PROFILE: DeviceProfile = {
+  id: 'GAL20V8D',
+  displayName: 'GAL20V8D-15LP',
+  variant: 'GAL20V8D (Lattice-compatible 24-pin CMOS PLD)',
+  revision: 'Rev D / 15ns Speed Grade',
+  packageType: 'DIP24',
+  pinCount: 24,
+  verificationStatus: 'datasheet-reference',
+  verificationNote:
+    'Fuse map (2194 fuses) and global Simple/Complex/Registered modes modeled from Lattice GAL20V8 datasheet. Not yet certified against physical hardware programmer (V1.1).',
+  pins: buildGal20v8Pins(),
+  olmcs: buildGal20v8Olmcs(),
+  matrixCols: 32,
+  matrixRows: 64,
+  totalFuses: 2194,
+  hasGlobalModes: true,
+  supportsAsyncReset: false,
+  supportsSyncPreset: false,
+  timing: {
+    grade: '-15',
+    tPD_ps: 15000,
+    tCO_ps: 10000,
+    tSU_ps: 12000,
+    tH_ps: 0,
+    tOE_ps: 15000,
+    tW_ps: 8000,
+    tAR_ps: 0,
+  },
+};
+
 export const DEVICE_PROFILES: Record<DeviceId, DeviceProfile> = {
   GAL16V8D: GAL16V8D_PROFILE,
   GAL22V10D: GAL22V10D_PROFILE,
+  GAL20V8D: GAL20V8D_PROFILE,
 };
 
-export function getDeviceProfile(id: DeviceId): DeviceProfile {
-  return DEVICE_PROFILES[id];
+export function getDeviceProfile(id: DeviceId, speedGrade?: string): DeviceProfile {
+  const base = DEVICE_PROFILES[id] || GAL16V8D_PROFILE;
+  if (!speedGrade || base.timing.grade === speedGrade) return base;
+
+  const timing = { ...base.timing, grade: speedGrade };
+  if (speedGrade === '-5') {
+    timing.tPD_ps = 5000; timing.tCO_ps = 3000; timing.tSU_ps = 3000; timing.tOE_ps = 5000; timing.tW_ps = 2500;
+  } else if (speedGrade === '-7') {
+    timing.tPD_ps = 7500; timing.tCO_ps = 4500; timing.tSU_ps = 5000; timing.tOE_ps = 7500; timing.tW_ps = 4000;
+  } else if (speedGrade === '-10') {
+    timing.tPD_ps = 10000; timing.tCO_ps = 7000; timing.tSU_ps = 7000; timing.tOE_ps = 10000; timing.tW_ps = 6000;
+  } else if (speedGrade === '-15') {
+    timing.tPD_ps = 15000; timing.tCO_ps = 10000; timing.tSU_ps = 12000; timing.tOE_ps = 15000; timing.tW_ps = 8000;
+  } else if (speedGrade === '-25') {
+    timing.tPD_ps = 25000; timing.tCO_ps = 15000; timing.tSU_ps = 20000; timing.tOE_ps = 25000; timing.tW_ps = 12000;
+  }
+  return {
+    ...base,
+    displayName: `${base.id.replace('D', '')}-${speedGrade.replace('-', '')}LP`,
+    revision: `Rev D / ${speedGrade.replace('-', '')}ns Speed Grade`,
+    timing,
+  };
 }
 
 export function resolveDeviceHintToId(hint?: string): DeviceId | null {
@@ -191,6 +287,9 @@ export function resolveDeviceHintToId(hint?: string): DeviceId | null {
   const norm = hint.trim().toUpperCase();
   if (norm === 'G16V8' || norm === 'GAL16V8' || norm === 'GAL16V8D' || norm === 'P16V8') {
     return 'GAL16V8D';
+  }
+  if (norm === 'G20V8' || norm === 'GAL20V8' || norm === 'GAL20V8D' || norm === 'P20V8') {
+    return 'GAL20V8D';
   }
   if (norm === 'G22V10' || norm === 'GAL22V10' || norm === 'GAL22V10D' || norm === 'P22V10') {
     return 'GAL22V10D';

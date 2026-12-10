@@ -7,6 +7,7 @@ import {
   getLedBarConfig,
   stepHexValue,
 } from '../core/sim/components';
+import { parseJedecText, buildCompiledModelFromJedec } from '../core/jedec/jedec';
 import type {
   BusDefinition,
   CompilationOutput,
@@ -183,7 +184,30 @@ export function PropertyInspector({
                     className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
                   >
                     <option value="GAL16V8D">GAL16V8D (DIP20)</option>
+                    <option value="GAL20V8D">GAL20V8D (DIP24)</option>
                     <option value="GAL22V10D">GAL22V10D (DIP24)</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Rychlostní stupeň (Speed Grade)</span>
+                  <select
+                    value={String(selectedComponent.props.speedGrade ?? '-15')}
+                    onChange={(e) => {
+                      const grade = e.target.value;
+                      onUpdateComponent(selectedComponent.id, {
+                        props: {
+                          ...selectedComponent.props,
+                          speedGrade: grade,
+                        },
+                      });
+                    }}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  >
+                    <option value="-5">-5 (5ns - Ultrafast)</option>
+                    <option value="-7">-7 (7.5ns - Fast)</option>
+                    <option value="-10">-10 (10ns - Medium)</option>
+                    <option value="-15">-15 (15ns - Standard)</option>
+                    <option value="-25">-25 (25ns - Slow)</option>
                   </select>
                 </label>
 
@@ -237,6 +261,70 @@ export function PropertyInspector({
                     </button>
                   </div>
                 )}
+
+                <div className="pt-2 border-t border-[#141d2e] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">JEDEC soubor čipu</span>
+                    <label className="cursor-pointer px-2 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-600/50 text-emerald-300 text-[11px] flex items-center gap-1 font-medium">
+                      <span>Nahrát .JED</span>
+                      <input
+                        type="file"
+                        accept=".jed,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              const parsed = parseJedecText(reader.result, chipDev);
+                              if (!parsed.jedec) {
+                                alert('Import JEDEC pro čip selhal: ' + (parsed.diagnostics[0]?.message ?? 'Neplatný soubor'));
+                                return;
+                              }
+                              const model = buildCompiledModelFromJedec(parsed.jedec);
+                              onUpdateComponent(selectedComponent.id, {
+                                props: {
+                                  ...selectedComponent.props,
+                                  deviceId: parsed.jedec.deviceId,
+                                  compiledModel: model,
+                                  customJedecText: reader.result,
+                                  cuplSource: undefined,
+                                },
+                              });
+                            }
+                          };
+                          reader.readAsText(file);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {selectedComponent.props.customJedecText ? (
+                    <div className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/50 rounded p-1.5 flex items-center justify-between">
+                      <span>Nahraný JEDEC aktivní ({String(selectedComponent.props.deviceId)})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateComponent(selectedComponent.id, {
+                            props: {
+                              ...selectedComponent.props,
+                              customJedecText: undefined,
+                              compiledModel: undefined,
+                            },
+                          });
+                        }}
+                        className="text-slate-400 hover:text-slate-200 underline"
+                      >
+                        Odstranit
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-slate-500">
+                      Umožňuje nahrát vlastní JEDEC soubor přímo do tohoto obvodu.
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })()}
@@ -279,16 +367,31 @@ export function PropertyInspector({
                   <option value="0">0 (Active Low)</option>
                 </select>
               </label>
-              <label className="block space-y-1">
-                <span className="text-slate-400">Délka impulzu (ns)</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={Number(selectedComponent.props.pulseNs ?? 100)}
-                  onChange={(e) => updateProp('pulseNs', Number(e.target.value))}
-                  className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
-                />
-              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Délka impulzu</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={Number(selectedComponent.props.pulseValue ?? selectedComponent.props.pulseNs ?? 100)}
+                    onChange={(e) => updateProp('pulseValue', Number(e.target.value))}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Jednotka</span>
+                  <select
+                    value={String(selectedComponent.props.pulseUnit ?? 'ns')}
+                    onChange={(e) => updateProp('pulseUnit', e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+                  >
+                    <option value="ns">ns</option>
+                    <option value="us">µs</option>
+                    <option value="ms">ms</option>
+                    <option value="s">s</option>
+                  </select>
+                </label>
+              </div>
             </>
           )}
 
