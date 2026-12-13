@@ -1,6 +1,6 @@
 import { getDeviceProfile } from '../devices/profiles';
 import { evaluateAssertionExpression, type EvalContext } from './assertions';
-import { clampWidth, getClockTimingPs, getDipSwitchConfig, getEffectiveGalConfig } from './components';
+import { clampWidth, getClockTimingPs, getDipSwitchConfig, getEffectiveGalConfig, MAX_HEX_WIDTH } from './components';
 import { evaluateCpldChip, resolveBuriedNodeLogicalValue } from './cpldEvaluator';
 import { evaluateGalChip } from './galEvaluator';
 import {
@@ -216,7 +216,7 @@ export class DigitalSimulationEngine {
           break;
         }
         case 'hex_generator': {
-          const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+          const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
           const hexStr = String(comp.props.valueHex ?? '0');
           const num = parseInt(hexStr, 16) || 0;
           for (let b = 0; b < width; b++) {
@@ -650,7 +650,7 @@ export class DigitalSimulationEngine {
   public setHexGeneratorValue(componentId: string, hexStr: string, checkSettled = true): void {
     const comp = this.components.find((c) => c.id === componentId);
     if (!comp) return;
-    const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+    const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
     const clean = hexStr.replace(/^0x/i, '').trim() || '0';
     comp.props.valueHex = clean.toUpperCase();
     const num = parseInt(clean, 16) || 0;
@@ -821,7 +821,7 @@ export class DigitalSimulationEngine {
 
     for (const comp of this.components) {
       if (comp.type === 'hex_generator') {
-        const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+        const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
         let acc = 0;
         let valid = true;
         for (let b = 0; b < width; b++) {

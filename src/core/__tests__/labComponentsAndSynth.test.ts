@@ -322,6 +322,10 @@ describe('V2 General Digital Lab: 74HCTxx, Multi-Chip, Gate Synthesis & Comparis
     expect(stepHexValue('FFFF', 16, 1)).toBe('0000');
     expect(stepHexValue('8000', 16, 0x100)).toBe('8100');
     expect(stepHexValue('F', 4, 1)).toBe('0');
+    expect(stepHexValue('FFFFFF', 24, 1)).toBe('000000');
+    expect(stepHexValue('000000', 24, -1)).toBe('FFFFFF');
+    expect(stepHexValue('00FFFF', 24, 1)).toBe('010000');
+    expect(stepHexValue('1FFFF', 17, 1)).toBe('00000');
   });
 
   it('evaluates 74HCT138 and 74HCT139 decoders, synthesizes 74HCT138 to GAL, and renders named led_bar pins', () => {

@@ -5,6 +5,7 @@ import {
   getDipSwitchConfig,
   getEffectiveGalConfig,
   getLedBarConfig,
+  MAX_HEX_WIDTH,
 } from '../../core/sim/components';
 import type {
   CompiledGalModel,
@@ -52,11 +53,11 @@ export function getComponentSize(
     case 'gate_dff':
       return { w: 84, h: 52 };
     case 'hex_generator': {
-      const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+      const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
       return { w: 170, h: Math.max(76, width * 16 + 34) };
     }
     case 'hex_display': {
-      const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+      const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
       return { w: 145, h: Math.max(76, width * 16 + 34) };
     }
     case 'binary_counter': {

@@ -5,6 +5,7 @@ import {
   getHexCoarseStep,
   getLedBarConfig,
   getSevenSegmentConfig,
+  MAX_HEX_WIDTH,
   stepHexValue,
 } from '../../core/sim/components';
 import { GalChipInspector } from './GalChipInspector';
@@ -259,7 +260,7 @@ export function ComponentPropsEditor({
 
       {selectedComponent.type === 'hex_generator' &&
         (() => {
-          const width = clampWidth(Number(selectedComponent.props.width ?? 4), 1, 16);
+          const width = clampWidth(Number(selectedComponent.props.width ?? 4), 1, MAX_HEX_WIDTH);
           const coarse = getHexCoarseStep(width);
           const curHex = String(selectedComponent.props.valueHex ?? '0');
           const applyHex = (nextHex: string) => {
@@ -273,11 +274,11 @@ export function ComponentPropsEditor({
             <>
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
-                  <span className="text-slate-400">Šířka (1–16 bitů)</span>
+                  <span className="text-slate-400">Šířka (1–{MAX_HEX_WIDTH} bitů)</span>
                   <input
                     type="number"
                     min={1}
-                    max={16}
+                    max={MAX_HEX_WIDTH}
                     value={width}
                     onChange={(e) => updateProp('width', Number(e.target.value))}
                     className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
@@ -369,7 +370,7 @@ export function ComponentPropsEditor({
           <input
             type="number"
             min={1}
-            max={selectedComponent.type === 'binary_counter' ? 8 : 16}
+            max={selectedComponent.type === 'binary_counter' ? 8 : MAX_HEX_WIDTH}
             value={Number(selectedComponent.props.width ?? 4)}
             onChange={(e) => updateProp('width', Number(e.target.value))}
             className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"

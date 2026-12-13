@@ -3,6 +3,7 @@ import {
   clampWidth,
   getComponentPins,
   getHexCoarseStep,
+  MAX_HEX_WIDTH,
   stepHexValue,
 } from '../core/sim/components';
 import { isSynthesizableComponent } from '../core/synth/schematicSynth';
@@ -401,7 +402,7 @@ export function VirtualLab({
 
     if (!primarySelectedComp || primarySelectedComp.type !== 'hex_generator') return;
 
-    const width = clampWidth(Number(primarySelectedComp.props.width ?? 4), 1, 16);
+    const width = clampWidth(Number(primarySelectedComp.props.width ?? 4), 1, MAX_HEX_WIDTH);
     const coarse = getHexCoarseStep(width);
     const curHex = String(primarySelectedComp.props.valueHex ?? '0');
 

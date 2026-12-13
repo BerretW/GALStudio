@@ -26,7 +26,7 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteEntry[] }> = [
       { key: 'dip_switch', type: 'dip_switch', label: 'DIP přepínač', desc: '4 / 8bit vstup' },
       { key: 'button', type: 'button', label: 'Tlačítko', desc: 'Časovaný impulz' },
       { key: 'clock', type: 'clock', label: 'Hodiny (CLK)', desc: 'Hz / kHz / MHz' },
-      { key: 'hex_generator', type: 'hex_generator', label: 'HEX generátor', desc: '1–16 bitů + sekvence' },
+      { key: 'hex_generator', type: 'hex_generator', label: 'HEX generátor', desc: '1–24 bitů + sekvence' },
       { key: 'binary_counter', type: 'binary_counter', label: 'Binární čítač', desc: 'CLK / EN / RST' },
       { key: 'led', type: 'led', label: 'LED indikátor', desc: 'Aktivní H / L' },
       { key: 'led_bar', type: 'led_bar', label: 'LED Bar', desc: '1–16 pojmenovaných LED' },

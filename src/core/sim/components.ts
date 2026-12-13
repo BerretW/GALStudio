@@ -7,6 +7,8 @@ import type {
   VirtualComponent,
 } from '../types';
 
+export const MAX_HEX_WIDTH = 24;
+
 export function getEffectiveGalConfig(
   comp: VirtualComponent,
   defaultDeviceId: DeviceId,
@@ -178,7 +180,7 @@ export function getComponentPins(
     }
 
     case 'hex_generator': {
-      const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+      const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
       const pins: ComponentPinDef[] = [];
       // MSB at top (index 0) down to LSB so wiring to DIP pins is intuitive
       for (let i = 0; i < width; i++) {
@@ -195,7 +197,7 @@ export function getComponentPins(
     }
 
     case 'hex_display': {
-      const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+      const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
       const pins: ComponentPinDef[] = [];
       for (let i = 0; i < width; i++) {
         const bit = width - 1 - i;
@@ -290,14 +292,14 @@ export function getSevenSegmentConfig(props: Record<string, unknown>): {
 }
 
 export function getHexCoarseStep(width: number): number {
-  const w = clampWidth(width, 1, 16);
+  const w = clampWidth(width, 1, MAX_HEX_WIDTH);
   if (w >= 12) return 0x100;
   if (w >= 8) return 0x10;
   return 4;
 }
 
 export function stepHexValue(currentHex: string, width: number, delta: number): string {
-  const w = clampWidth(width, 1, 16);
+  const w = clampWidth(width, 1, MAX_HEX_WIDTH);
   const mod = 1 << w;
   const parsed = parseInt(String(currentHex || '0').replace(/[^0-9a-fA-F]/g, '') || '0', 16);
   const base = Number.isFinite(parsed) ? parsed : 0;

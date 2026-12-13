@@ -5,6 +5,7 @@ import {
   getHexCoarseStep,
   getLedBarConfig,
   getSevenSegmentConfig,
+  MAX_HEX_WIDTH,
   stepHexValue,
 } from '../../core/sim/components';
 import { stateColor } from './geometry';
@@ -165,7 +166,7 @@ export function PeripheralWidgets({
 
       {comp.type === 'hex_generator' &&
         (() => {
-          const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+          const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
           const coarse = getHexCoarseStep(width);
           const curHex = String(comp.props.valueHex ?? '0');
           const handleStep = (e: React.MouseEvent, dir: 1 | -1) => {
@@ -584,7 +585,7 @@ export function PeripheralWidgets({
 
       {comp.type === 'hex_display' &&
         (() => {
-          const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
+          const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
           let acc = 0;
           let valid = true;
           let hasX = false;
