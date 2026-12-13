@@ -49,6 +49,9 @@ services:
       DB_USER: galstudio
       DB_PASSWORD_FILE: /run/galstudio-secrets/postgres_password
       SESSION_SECRET_FILE: /run/galstudio-secrets/session_secret
+      PASSWORD_MIN_LENGTH: ${PASSWORD_MIN_LENGTH:-12}
+      PASSWORD_MIN_TYPES: ${PASSWORD_MIN_TYPES:-0}
+      PASSWORD_REQUIRED_TYPES: ${PASSWORD_REQUIRED_TYPES:-}
     volumes:
       - app_secrets:/run/galstudio-secrets:ro
     depends_on:

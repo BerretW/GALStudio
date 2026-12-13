@@ -2,6 +2,14 @@ import { useEffect, useState, type FormEvent } from 'react';
 import App from './App';
 
 type AuthState = 'checking' | 'setup' | 'login' | 'ready' | 'error';
+type PasswordType = 'lowercase' | 'uppercase' | 'digit' | 'symbol';
+type PasswordPolicy = { minLength: number; minTypes: number; requiredTypes: PasswordType[] };
+const passwordTypeLabels: Record<PasswordType, string> = {
+  lowercase: 'malá písmena',
+  uppercase: 'velká písmena',
+  digit: 'číslice',
+  symbol: 'speciální znaky',
+};
 
 export function AuthGate() {
   const [state, setState] = useState<AuthState>('checking');
@@ -9,6 +17,7 @@ export function AuthGate() {
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [policy, setPolicy] = useState<PasswordPolicy | null>(null);
 
   async function checkStatus() {
     setState('checking');
@@ -16,7 +25,8 @@ export function AuthGate() {
     try {
       const response = await fetch('/api/auth/status', { cache: 'no-store' });
       if (!response.ok) throw new Error('Server není dostupný.');
-      const result = (await response.json()) as { needsSetup: boolean };
+      const result = (await response.json()) as { needsSetup: boolean; passwordPolicy: PasswordPolicy };
+      setPolicy(result.passwordPolicy);
       setState(result.needsSetup ? 'setup' : 'login');
     } catch {
       setState('error');
@@ -91,7 +101,7 @@ export function AuthGate() {
               <input
                 type="password"
                 autoComplete={state === 'setup' ? 'new-password' : 'current-password'}
-                minLength={state === 'setup' ? 12 : undefined}
+                minLength={state === 'setup' ? policy?.minLength : undefined}
                 maxLength={1024}
                 required
                 autoFocus
@@ -106,7 +116,7 @@ export function AuthGate() {
                 <input
                   type="password"
                   autoComplete="new-password"
-                  minLength={12}
+                  minLength={policy?.minLength}
                   maxLength={1024}
                   required
                   value={confirmation}
@@ -115,7 +125,14 @@ export function AuthGate() {
                 />
               </label>
             )}
-            {state === 'setup' && <p className="text-xs text-slate-500">Použijte alespoň 12 znaků.</p>}
+            {state === 'setup' && policy && (
+              <p className="text-xs text-slate-500">
+                Alespoň {policy.minLength} znaků
+                {policy.minTypes > 0 && ` a ${policy.minTypes} typů znaků ze čtyř (malá a velká písmena, číslice, speciální znaky)`}
+                {policy.requiredTypes.length > 0 && `. Povinné: ${policy.requiredTypes.map((type) => passwordTypeLabels[type]).join(', ')}`}
+                .
+              </p>
+            )}
             {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
             <button
               type="submit"

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import pg from 'pg';
+import { passwordMeetsPolicy, readPasswordPolicy } from './password-policy.mjs';
 
 const { Pool } = pg;
 const scrypt = promisify(callbackScrypt);
@@ -13,6 +14,7 @@ const app = express();
 const port = Number(process.env.PORT ?? 3000);
 const passwordFile = process.env.DB_PASSWORD_FILE;
 const sessionSecretFile = process.env.SESSION_SECRET_FILE;
+const passwordPolicy = readPasswordPolicy(process.env);
 
 if (!passwordFile || !sessionSecretFile) {
   throw new Error('DB_PASSWORD_FILE and SESSION_SECRET_FILE must be configured.');
@@ -65,7 +67,7 @@ app.get('/api/healthz', async (_req, res) => {
 app.get('/api/auth/status', async (_req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT EXISTS (SELECT 1 FROM admin_users) AS configured');
-    res.set('Cache-Control', 'no-store').json({ needsSetup: !rows[0].configured });
+    res.set('Cache-Control', 'no-store').json({ needsSetup: !rows[0].configured, passwordPolicy });
   } catch (error) {
     next(error);
   }
@@ -109,8 +111,8 @@ function requireSameOrigin(req, res, next) {
 
 app.post('/api/auth/setup', limitAuthAttempts, requireSameOrigin, async (req, res, next) => {
   const password = req.body?.password;
-  if (typeof password !== 'string' || password.length < 12 || password.length > 1024) {
-    return res.status(422).json({ error: 'Heslo musí mít alespoň 12 znaků.' });
+  if (!passwordMeetsPolicy(password, passwordPolicy)) {
+    return res.status(422).json({ error: 'Heslo nesplňuje nastavená pravidla.' });
   }
 
   try {

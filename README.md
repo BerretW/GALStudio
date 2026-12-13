@@ -24,6 +24,18 @@ Při přechodu ze starší konfigurace s Caddy použijte `docker compose up -d -
 
 Databáze, heslo databáze a tajný klíč relace jsou uloženy v persistentních Docker volumes. Databáze není vystavena na veřejném portu. Přihlašovací heslo správce se ukládá jako hash; relace používá zabezpečenou `HttpOnly` cookie.
 
+### Pravidla hesla správce
+
+Před prvním nastavením lze v souboru `.env` určit minimální délku hesla (`PASSWORD_MIN_LENGTH`, výchozí hodnota 12), minimální počet druhů znaků (`PASSWORD_MIN_TYPES`, 0 až 4, výchozí hodnota 0) a jednotlivé povinné druhy (`PASSWORD_REQUIRED_TYPES`):
+
+```dotenv
+PASSWORD_MIN_LENGTH=12
+PASSWORD_MIN_TYPES=3
+PASSWORD_REQUIRED_TYPES=uppercase,digit
+```
+
+Povolené druhy jsou `lowercase` (malá písmena), `uppercase` (velká písmena), `digit` (číslice) a `symbol` (speciální znaky). Nastavení se uplatní při vytvoření hesla správce; stávající heslo se nemění. Po úpravě konfigurace spusťte `docker compose up -d`.
+
 ### Aktualizace a záloha
 
 Pro aktualizaci nahrajte nové soubory repozitáře a spusťte stejný příkaz:
