@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import pg from 'pg';
 import { passwordMeetsPolicy, readPasswordPolicy } from './password-policy.mjs';
+import { createCollaborationRouter } from './collaboration.mjs';
 
 const { Pool } = pg;
 const scrypt = promisify(callbackScrypt);
@@ -14,7 +15,7 @@ const app = express();
 const port = Number(process.env.PORT ?? 3000);
 const passwordFile = process.env.DB_PASSWORD_FILE;
 const sessionSecretFile = process.env.SESSION_SECRET_FILE;
-const passwordPolicy = readPasswordPolicy(process.env);
+const defaultPasswordPolicy = readPasswordPolicy(process.env);
 
 if (!passwordFile || !sessionSecretFile) {
   throw new Error('DB_PASSWORD_FILE and SESSION_SECRET_FILE must be configured.');
@@ -66,8 +67,8 @@ app.get('/api/healthz', async (_req, res) => {
 
 app.get('/api/auth/status', async (_req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT EXISTS (SELECT 1 FROM admin_users) AS configured');
-    res.set('Cache-Control', 'no-store').json({ needsSetup: !rows[0].configured, passwordPolicy });
+    const { rows } = await pool.query('SELECT EXISTS (SELECT 1 FROM users WHERE is_admin) AS configured');
+    res.set('Cache-Control', 'no-store').json({ needsSetup: !rows[0].configured, passwordPolicy: await getPasswordPolicy() });
   } catch (error) {
     next(error);
   }
@@ -111,11 +112,10 @@ function requireSameOrigin(req, res, next) {
 
 app.post('/api/auth/setup', limitAuthAttempts, requireSameOrigin, async (req, res, next) => {
   const password = req.body?.password;
-  if (!passwordMeetsPolicy(password, passwordPolicy)) {
-    return res.status(422).json({ error: 'Heslo nesplňuje nastavená pravidla.' });
-  }
-
   try {
+    if (!passwordMeetsPolicy(password, await getPasswordPolicy())) {
+      return res.status(422).json({ error: 'Heslo nesplňuje nastavená pravidla.' });
+    }
     const salt = randomBytes(16).toString('hex');
     const derived = await scrypt(password, salt, 64, { maxmem: 64 * 1024 * 1024 });
     const passwordHash = `scrypt$${salt}$${derived.toString('hex')}`;
@@ -123,15 +123,15 @@ app.post('/api/auth/setup', limitAuthAttempts, requireSameOrigin, async (req, re
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock($1)', [723901176]);
-      const { rows } = await client.query('SELECT EXISTS (SELECT 1 FROM admin_users) AS configured');
+      const { rows } = await client.query('SELECT EXISTS (SELECT 1 FROM users WHERE is_admin) AS configured');
       if (rows[0].configured) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Instalace už byla dokončena.' });
       }
-      await client.query('INSERT INTO admin_users (id, password_hash) VALUES ($1, $2)', ['admin', passwordHash]);
+      await client.query('INSERT INTO users (id, password_hash, is_admin) VALUES ($1, $2, true)', ['admin', passwordHash]);
       await client.query('COMMIT');
-      setSessionCookie(res);
-      res.status(201).json({ authenticated: true });
+      setSessionCookie(res, 'admin', 1);
+      res.status(201).json({ authenticated: true, username: 'admin', isAdmin: true });
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -145,17 +145,21 @@ app.post('/api/auth/setup', limitAuthAttempts, requireSameOrigin, async (req, re
 
 app.post('/api/auth/login', limitAuthAttempts, requireSameOrigin, async (req, res, next) => {
   const password = req.body?.password;
-  if (typeof password !== 'string' || password.length > 1024) {
+  const username = req.body?.username;
+  if (typeof username !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(username)
+      || typeof password !== 'string' || password.length > 1024) {
     return res.status(401).json({ error: 'Neplatné přihlašovací údaje.' });
   }
 
   try {
-    const { rows } = await pool.query('SELECT password_hash FROM admin_users WHERE id = $1', ['admin']);
-    if (!rows[0] || !(await verifyPassword(password, rows[0].password_hash))) {
+    const { rows } = await pool.query('SELECT id, password_hash, is_admin, session_version FROM users WHERE id = $1', [username]);
+    const hash = rows[0]?.password_hash ?? `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`;
+    const passwordMatches = await verifyPassword(password, hash);
+    if (!rows[0] || !passwordMatches) {
       return res.status(401).json({ error: 'Neplatné přihlašovací údaje.' });
     }
-    setSessionCookie(res);
-    res.json({ authenticated: true });
+    setSessionCookie(res, rows[0].id, rows[0].session_version);
+    res.json({ authenticated: true, username: rows[0].id, isAdmin: rows[0].is_admin });
   } catch (error) {
     next(error);
   }
@@ -166,49 +170,10 @@ app.post('/api/auth/logout', requireSameOrigin, (_req, res) => {
   res.status(204).end();
 });
 
-app.use('/api', requireAuthentication);
-
-app.get('/api/projects', async (_req, res, next) => {
-  try {
-    const { rows } = await pool.query(
-      "SELECT project FROM projects ORDER BY project->>'name' COLLATE \"C\", id"
-    );
-    res.set('Cache-Control', 'no-store').json(rows.map((row) => row.project));
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.put('/api/projects/:id', requireSameOrigin, async (req, res, next) => {
-  const { id } = req.params;
-  const project = req.body;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !isValidProject(project, id)) {
-    return res.status(422).json({ error: 'Projekt má neplatný formát.' });
-  }
-  try {
-    await pool.query(
-      `INSERT INTO projects (id, project, updated_at)
-       VALUES ($1, $2::jsonb, now())
-       ON CONFLICT (id) DO UPDATE SET project = EXCLUDED.project, updated_at = now()`,
-      [id, JSON.stringify(project)]
-    );
-    res.status(204).end();
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.delete('/api/projects/:id', requireSameOrigin, async (req, res, next) => {
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(req.params.id)) {
-    return res.status(422).json({ error: 'Neplatné ID projektu.' });
-  }
-  try {
-    await pool.query('DELETE FROM projects WHERE id = $1', [req.params.id]);
-    res.status(204).end();
-  } catch (error) {
-    next(error);
-  }
-});
+app.use('/api', createCollaborationRouter({
+  pool, requireAuthentication, requireSameOrigin, getPasswordPolicy,
+  isValidProject, passwordMeetsPolicy, hashPassword, verifyPassword, setSessionCookie, limitAuthAttempts,
+}));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Nenalezeno.' }));
 app.use(express.static(path.resolve(__dirname, '../dist'), {
@@ -295,9 +260,20 @@ async function verifyPassword(password, encodedHash) {
   return timingSafeEqual(actual, Buffer.from(expectedHex, 'hex'));
 }
 
-function setSessionCookie(res) {
+async function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  const derived = await scrypt(password, salt, 64, { maxmem: 64 * 1024 * 1024 });
+  return `scrypt$${salt}$${derived.toString('hex')}`;
+}
+
+async function getPasswordPolicy() {
+  const { rows } = await pool.query('SELECT policy FROM password_settings WHERE id = true');
+  return rows[0]?.policy ?? defaultPasswordPolicy;
+}
+
+function setSessionCookie(res, userId, sessionVersion) {
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
-  const payload = Buffer.from(JSON.stringify({ adminId: 'admin', expiresAt })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ userId, sessionVersion, expiresAt })).toString('base64url');
   const signature = createHmac('sha256', sessionSecret.trim()).update(payload).digest('hex');
   res.set(
     'Set-Cookie',
@@ -305,28 +281,43 @@ function setSessionCookie(res) {
   );
 }
 
-function requireAuthentication(req, res, next) {
-  if (isAuthenticated(req.get('cookie'))) return next();
-  res.status(401).json({ error: 'Přihlášení vypršelo.' });
+async function requireAuthentication(req, res, next) {
+  try {
+    const session = parseSession(req.get('cookie'));
+    if (session) {
+      const { rows } = await pool.query(
+        'SELECT id, is_admin FROM users WHERE id = $1 AND session_version = $2',
+        [session.userId, session.sessionVersion]
+      );
+      if (rows[0]) {
+        req.user = { id: rows[0].id, isAdmin: rows[0].is_admin };
+        return next();
+      }
+    }
+    res.status(401).json({ error: 'Přihlášení vypršelo.' });
+  } catch (error) {
+    next(error);
+  }
 }
 
-function isAuthenticated(cookieHeader = '') {
+function parseSession(cookieHeader = '') {
   const cookie = cookieHeader.split(';').map((part) => part.trim())
     .find((part) => part.startsWith('galstudio_session='));
-  if (!cookie) return false;
+  if (!cookie) return null;
   const token = cookie.slice('galstudio_session='.length);
   const separator = token.lastIndexOf('.');
-  if (separator <= 0) return false;
+  if (separator <= 0) return null;
   const payload = token.slice(0, separator);
   const signature = token.slice(separator + 1);
-  if (!/^[a-f0-9]{64}$/.test(signature)) return false;
+  if (!/^[a-f0-9]{64}$/.test(signature)) return null;
   const expected = createHmac('sha256', sessionSecret.trim()).update(payload).digest();
-  if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) return false;
+  if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) return null;
   try {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return decoded.adminId === 'admin' && Number.isFinite(decoded.expiresAt) && decoded.expiresAt > Date.now();
+    return typeof decoded.userId === 'string' && Number.isSafeInteger(decoded.sessionVersion)
+      && Number.isFinite(decoded.expiresAt) && decoded.expiresAt > Date.now() ? decoded : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

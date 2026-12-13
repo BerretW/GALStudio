@@ -150,10 +150,11 @@ export const PaletteSidebar: React.FC<PaletteSidebarProps> = ({
 
         {clocks.length > 1 && (
           <div className="pt-2 border-t border-[#1e293b] space-y-1">
-            <label className="text-[11px] text-slate-400 block">
+            <label htmlFor="reference-clock" className="text-[11px] text-slate-400 block">
               Referenční hodiny pro krokování
             </label>
             <select
+              id="reference-clock"
               value={activeProject.referenceClockId ?? ''}
               onChange={(e) => onChangeReferenceClock(e.target.value)}
               className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono text-slate-200"

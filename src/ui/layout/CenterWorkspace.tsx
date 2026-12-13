@@ -2,7 +2,7 @@ import React from 'react';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { getDeviceProfile } from '../../core/devices/profiles';
 import { createExampleProjects } from '../../core/project/examples';
-import { createBlankProject } from '../../core/project/storage';
+import { createBlankProject, getProjectAccess } from '../../core/project/storage';
 import { compareOriginalVsSynthesized } from '../../core/synth/comparator';
 import type {
   CompilationOutput,
@@ -140,6 +140,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   showToast,
 }) => {
   const profile = getDeviceProfile(activeProject.deviceId, activeProject.speedGrade);
+  const readOnly = getProjectAccess(activeProject.id) === 'reader';
 
   return (
     <>
@@ -180,11 +181,12 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
         {centerTab === 'editor' && (
           <CuplEditor
             value={activeProject.cuplSource}
+            readOnly={readOnly}
             onChange={(val) => onUpdateProject((p) => ({ ...p, cuplSource: val }))}
             diagnostics={allDiagnostics}
             deviceId={activeProject.deviceId}
             jumpToLocation={jumpToLoc}
-            onInsertTemplate={(dev) => {
+            onInsertTemplate={readOnly ? undefined : (dev) => {
               const ex = createExampleProjects().find((e) => e.deviceId === dev);
               const src = ex ? ex.cuplSource : createBlankProject(activeProject.name, dev).cuplSource;
               onUpdateProject((p) => ({ ...p, cuplSource: src }));

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { getDeviceProfile } from './core/devices/profiles';
+import { getProjectAccess } from './core/project/storage';
 import { getClockTimingPs } from './core/sim/components';
 import type { ComparisonReport, LogicValue, ProjectData, SynthesisResult } from './core/types';
 import { PropertyInspector } from './ui/PropertyInspector';
@@ -16,9 +17,16 @@ import {
   UnsavedSwitchModal,
 } from './ui/layout/ProjectModals';
 import { TopIdeHeader } from './ui/layout/TopIdeHeader';
+import { AccountPanel } from './ui/AccountPanel';
+import { SharingPanel } from './ui/SharingPanel';
+import { ProjectsPage } from './ui/ProjectsPage';
+import type { CurrentUser } from './AuthGate';
 import type { BottomTab, CenterTab } from './ui/layout/workspaceTypes';
 
-export default function App({ onLogout }: { onLogout?: () => void } = {}) {
+export default function App({ onLogout, user, initialProjectId }: { onLogout?: () => void; user?: CurrentUser; initialProjectId?: string | null } = {}) {
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const [showProjects, setShowProjects] = useState(true);
   const [centerTab, setCenterTab] = useState<CenterTab>('simulation');
   const [bottomTab, setBottomTab] = useState<BottomTab>('analyzer');
 
@@ -56,6 +64,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   const clearSelectionAndUndoRef = useRefResetSelection();
 
   const workspace = useProjectWorkspace({
+    initialProjectId,
     initSimulator: sim.initSimulator,
     onResetWorkspaceSelection: useCallback(() => {
       setSelectedComponentIds([]);
@@ -168,6 +177,17 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
     window.addEventListener('mouseup', onUp);
   };
 
+  const resizeWithKeyboard = (axis: 'left' | 'right' | 'bottom', event: React.KeyboardEvent) => {
+    const forward = axis === 'bottom' ? 'ArrowDown' : 'ArrowRight';
+    const backward = axis === 'bottom' ? 'ArrowUp' : 'ArrowLeft';
+    if (event.key !== forward && event.key !== backward) return;
+    event.preventDefault();
+    const delta = event.key === forward ? 10 : -10;
+    if (axis === 'left') setLeftWidth((value) => Math.max(180, Math.min(380, value + delta)));
+    if (axis === 'right') setRightWidth((value) => Math.max(200, Math.min(380, value - delta)));
+    if (axis === 'bottom') setBottomHeight((value) => Math.max(140, Math.min(460, value - delta)));
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0e14] text-slate-200 overflow-hidden">
       {/* Hidden file inputs for imports */}
@@ -182,7 +202,9 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           const r = new FileReader();
           r.onload = () => {
             if (typeof r.result === 'string') {
-              workspace.handleImportProjectJsonFile(r.result);
+              void workspace.handleImportProjectJsonFile(r.result).then((opened) => {
+                if (opened) setShowProjects(false);
+              });
             }
           };
           r.readAsText(f);
@@ -209,9 +231,32 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         }}
       />
 
+      {showProjects ? (
+        <ProjectsPage
+          projects={workspace.projects}
+          activeProject={activeProject}
+          initialProjectId={initialProjectId}
+          isDirty={workspace.isDirty}
+          userName={user?.username}
+          onOpen={(project) => {
+            workspace.handleSelectProject(project);
+            if (!workspace.isDirty || project.id === activeProject.id) setShowProjects(false);
+          }}
+          onCreate={() => workspace.setNewProjectOpen(true)}
+          onImport={() => workspace.projectJsonInputRef.current?.click()}
+          onExport={workspace.handleExportProjectJson}
+          onRename={(name) => workspace.updateProject((project) => ({ ...project, name }))}
+          onDuplicate={(project) => { void workspace.handleDuplicateProject(project).then((opened) => { if (opened) setShowProjects(false); }); }}
+          onDelete={workspace.handleDeleteProject}
+          onAccount={user ? () => setAccountOpen(true) : undefined}
+          onLogout={onLogout}
+        />
+      ) : <>
       <TopIdeHeader
-        projects={workspace.projects}
         activeProject={activeProject}
+        projectAccess={getProjectAccess(activeProject.id)}
+        onAccount={user ? () => setAccountOpen(true) : undefined}
+        onShare={user && getProjectAccess(activeProject.id) === 'owner' ? () => setSharingOpen(true) : undefined}
         isDirty={workspace.isDirty}
         autosaveEnabled={workspace.autosaveEnabled}
         isRunning={sim.isRunning}
@@ -221,15 +266,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         snapshot={sim.snapshot}
         activeRefClock={activeRefClock}
         activeCompiledModel={workspace.activeCompiledModel}
-        onSelectProject={workspace.handleSelectProject}
-        onRenameActiveProject={(newName) =>
-          workspace.updateProject((p) => ({ ...p, name: newName }))
-        }
-        onDuplicateProject={workspace.handleDuplicateProject}
-        onDeleteProject={workspace.handleDeleteProject}
-        onOpenNewModal={() => workspace.setNewProjectOpen(true)}
-        onImportProjectJson={() => workspace.projectJsonInputRef.current?.click()}
-        onExportProjectJson={workspace.handleExportProjectJson}
+        onOpenProjects={() => { sim.setIsRunning(false); setShowProjects(true); }}
         onSwitchDevice={workspace.handleSwitchDevice}
         onChangeSpeedGrade={(grade) => {
           const updated = { ...activeProject, speedGrade: grade };
@@ -256,6 +293,8 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         }}
       />
 
+      {sharingOpen && <SharingPanel projectId={activeProject.id} projectName={activeProject.name} onClose={() => setSharingOpen(false)} />}
+
       {/* MAIN WORKSPACE BODY */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <PaletteSidebar
@@ -276,7 +315,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         {/* Left Splitter */}
         <div
           onMouseDown={(e) => startResize('left', e)}
-          className="w-1 cursor-col-resize bg-[#1e293b]/40 hover:bg-sky-500/60 transition-colors shrink-0"
+          onKeyDown={(e) => resizeWithKeyboard('left', e)}
+          role="separator" aria-label="Šířka levého panelu" aria-orientation="vertical"
+          aria-valuemin={180} aria-valuemax={380} aria-valuenow={leftWidth} tabIndex={0}
+          className="w-1 cursor-col-resize bg-[#1e293b]/40 hover:bg-sky-500/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 transition-colors shrink-0"
         />
 
         {/* CENTER + BOTTOM WORKSPACE */}
@@ -366,7 +408,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           {/* Bottom Splitter */}
           <div
             onMouseDown={(e) => startResize('bottom', e)}
-            className="h-1 cursor-row-resize bg-[#1e293b]/60 hover:bg-sky-500/60 transition-colors shrink-0"
+            onKeyDown={(e) => resizeWithKeyboard('bottom', e)}
+            role="separator" aria-label="Výška spodního panelu" aria-orientation="horizontal"
+            aria-valuemin={140} aria-valuemax={460} aria-valuenow={bottomHeight} tabIndex={0}
+            className="h-1 cursor-row-resize bg-[#1e293b]/60 hover:bg-sky-500/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 transition-colors shrink-0"
           />
 
           <BottomDock
@@ -397,7 +442,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         {/* Right Splitter */}
         <div
           onMouseDown={(e) => startResize('right', e)}
-          className="w-1 cursor-col-resize bg-[#1e293b]/40 hover:bg-sky-500/60 transition-colors shrink-0"
+          onKeyDown={(e) => resizeWithKeyboard('right', e)}
+          role="separator" aria-label="Šířka pravého panelu" aria-orientation="vertical"
+          aria-valuemin={200} aria-valuemax={380} aria-valuenow={rightWidth} tabIndex={0}
+          className="w-1 cursor-col-resize bg-[#1e293b]/40 hover:bg-sky-500/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 transition-colors shrink-0"
         />
 
         {/* RIGHT SIDEBAR: Property & Chip Inspector */}
@@ -441,6 +489,9 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           />
         </aside>
       </div>
+      </>}
+
+      {accountOpen && user && <AccountPanel user={user} onClose={() => setAccountOpen(false)} />}
 
       <NewProjectModal
         open={workspace.newProjectOpen}
@@ -451,7 +502,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         onChangeDevice={workspace.setNewProjDevice}
         onChangeSpeedGrade={workspace.setNewProjSpeedGrade}
         onClose={() => workspace.setNewProjectOpen(false)}
-        onCreate={workspace.handleCreateProject}
+        onCreate={() => { void workspace.handleCreateProject().then((opened) => { if (opened) setShowProjects(false); }); }}
       />
 
       <DeviceMigrationModal
@@ -465,13 +516,13 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         pendingProject={workspace.pendingSwitchProject}
         activeProjectName={activeProject.name}
         onCancel={() => workspace.setPendingSwitchProject(null)}
-        onDiscard={workspace.handleDiscardPendingSwitch}
-        onSaveAndSwitch={workspace.handleSaveAndPendingSwitch}
+        onDiscard={() => { workspace.handleDiscardPendingSwitch(); setShowProjects(false); }}
+        onSaveAndSwitch={() => { void workspace.handleSaveAndPendingSwitch().then((switched) => { if (switched) setShowProjects(false); }); }}
       />
 
       {/* TOAST NOTIFICATION */}
       {toastMsg && (
-        <div className="fixed bottom-4 right-4 z-50 px-4 py-2 rounded-md bg-[#161e2e] border border-[#2d3a54] text-xs text-slate-100 shadow-lg max-w-md">
+        <div role="status" aria-live="polite" className="fixed bottom-4 right-4 z-50 px-4 py-2 rounded-md bg-[#161e2e] border border-[#2d3a54] text-xs text-slate-100 shadow-lg max-w-md">
           {toastMsg}
         </div>
       )}

@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import App from './App';
+import { SharedProject } from './ui/SharedProject';
 
-type AuthState = 'checking' | 'setup' | 'login' | 'ready' | 'error';
+type AuthState = 'checking' | 'setup' | 'login' | 'ready' | 'error' | 'share';
+export type CurrentUser = { username: string; isAdmin: boolean };
 type PasswordType = 'lowercase' | 'uppercase' | 'digit' | 'symbol';
 type PasswordPolicy = { minLength: number; minTypes: number; requiredTypes: PasswordType[] };
 const passwordTypeLabels: Record<PasswordType, string> = {
@@ -12,7 +14,11 @@ const passwordTypeLabels: Record<PasswordType, string> = {
 };
 
 export function AuthGate() {
-  const [state, setState] = useState<AuthState>('checking');
+  const [shareToken, setShareToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('share'));
+  const [state, setState] = useState<AuthState>(() => shareToken ? 'share' : 'checking');
+  const [user, setUser] = useState<CurrentUser | null>(null);
+  const [initialProjectId, setInitialProjectId] = useState<string | null>(null);
+  const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
@@ -27,6 +33,15 @@ export function AuthGate() {
       if (!response.ok) throw new Error('Server není dostupný.');
       const result = (await response.json()) as { needsSetup: boolean; passwordPolicy: PasswordPolicy };
       setPolicy(result.passwordPolicy);
+      if (!result.needsSetup && !shareToken) {
+        const session = await fetch('/api/me', { cache: 'no-store' });
+        if (session.ok) {
+          setUser(await session.json() as CurrentUser);
+          setState('ready');
+          return;
+        }
+        if (session.status !== 401) throw new Error('Ověření přihlášení se nezdařilo.');
+      }
       setState(result.needsSetup ? 'setup' : 'login');
     } catch {
       setState('error');
@@ -35,7 +50,7 @@ export function AuthGate() {
   }
 
   useEffect(() => {
-    void checkStatus();
+    if (!shareToken) void checkStatus();
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -50,10 +65,23 @@ export function AuthGate() {
       const response = await fetch(state === 'setup' ? '/api/auth/setup' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username, password }),
       });
-      const result = (await response.json()) as { error?: string };
+      const result = (await response.json()) as { error?: string; username: string; isAdmin: boolean };
       if (!response.ok) throw new Error(result.error ?? 'Přihlášení se nezdařilo.');
+      if (shareToken) {
+        const claim = await fetch('/api/shared/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: shareToken }),
+        });
+        const claimed = await claim.json() as { projectId?: string; error?: string };
+        if (!claim.ok || !claimed.projectId) throw new Error(claimed.error ?? 'Sdílený projekt nelze otevřít.');
+        setInitialProjectId(claimed.projectId);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        setShareToken(null);
+      }
+      setUser({ username: result.username, isAdmin: result.isAdmin });
       setPassword('');
       setConfirmation('');
       setState('ready');
@@ -68,6 +96,7 @@ export function AuthGate() {
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST' });
       if (!response.ok) throw new Error('Odhlášení se nezdařilo.');
+      setInitialProjectId(null);
       setState('login');
     } catch {
       setError('Odhlášení se nezdařilo. Obnovte stránku a zkuste to znovu.');
@@ -75,20 +104,23 @@ export function AuthGate() {
     }
   }
 
-  if (state === 'ready') return <App onLogout={() => void logout()} />;
+  if (state === 'share' && shareToken) {
+    return <SharedProject token={shareToken} onLogin={() => void checkStatus()} />;
+  }
+  if (state === 'ready' && user) return <App user={user} initialProjectId={initialProjectId} onLogout={() => void logout()} />;
 
   return (
     <main className="min-h-screen flex items-center justify-center bg-[#0b0e14] px-4 text-slate-200">
       <section className="w-full max-w-md rounded-xl border border-[#263249] bg-[#111622] p-7 shadow-2xl">
         <p className="mb-2 text-xs font-mono uppercase tracking-[0.2em] text-emerald-400">GAL Studio</p>
         <h1 className="mb-2 text-xl font-semibold text-slate-100">
-          {state === 'setup' ? 'První nastavení' : state === 'login' ? 'Přihlášení správce' : 'Připojování'}
+          {state === 'setup' ? 'První nastavení' : state === 'login' ? 'Přihlášení' : 'Připojování'}
         </h1>
         <p className="mb-6 text-sm leading-6 text-slate-400">
           {state === 'setup'
             ? 'Vytvořte heslo správce. Nastavení se provádí pouze jednou; projekty budou uloženy na tomto serveru.'
             : state === 'login'
-              ? 'Pro přístup ke sdíleným projektům se přihlaste heslem správce.'
+              ? 'Přihlaste se ke svým projektům.'
               : state === 'checking'
                 ? 'Ověřuji stav serveru…'
                 : 'Aplikace není momentálně dostupná.'}
@@ -96,8 +128,24 @@ export function AuthGate() {
 
         {(state === 'setup' || state === 'login') && (
           <form onSubmit={submit} className="space-y-4">
+            {state === 'login' && (
+              <label className="block text-sm text-slate-300">
+                Uživatelské jméno
+                <input
+                  type="text"
+                  name="username"
+                  autoComplete="username"
+                  spellCheck={false}
+                  required
+                  maxLength={64}
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-[#334155] bg-[#0b0e14] px-3 py-2 text-sm text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-500"
+                />
+              </label>
+            )}
             <label className="block text-sm text-slate-300">
-              Heslo správce
+              {state === 'setup' ? 'Heslo správce (admin)' : 'Heslo'}
               <input
                 type="password"
                 autoComplete={state === 'setup' ? 'new-password' : 'current-password'}
@@ -141,6 +189,19 @@ export function AuthGate() {
             >
               {busy ? 'Ověřuji…' : state === 'setup' ? 'Vytvořit účet správce' : 'Přihlásit se'}
             </button>
+            {shareToken && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShareToken(null);
+                  setError('');
+                  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+                }}
+                className="w-full rounded-md border border-slate-600 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              >
+                Pokračovat bez sdíleného projektu
+              </button>
+            )}
           </form>
         )}
 

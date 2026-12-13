@@ -1,15 +1,19 @@
 import React from 'react';
 import {
   Cpu,
+  FolderOpen,
   Hammer,
   Pause,
   Play,
   LogOut,
   RotateCcw,
   Save,
+  Share2,
   Square,
+  Users,
 } from 'lucide-react';
 import { getDeviceProfile } from '../../core/devices/profiles';
+import type { ProjectAccess } from '../../core/project/storage';
 import { formatTimePs } from '../../core/sim/exporters';
 import type {
   CompiledGalModel,
@@ -18,10 +22,8 @@ import type {
   VirtualComponent,
 } from '../../core/types';
 import type { SimulationSnapshot } from '../../core/workers/simClient';
-import { ProjectsMenu } from '../ProjectsMenu';
 
 interface TopIdeHeaderProps {
-  projects: ProjectData[];
   activeProject: ProjectData;
   isDirty: boolean;
   autosaveEnabled: boolean;
@@ -32,13 +34,7 @@ interface TopIdeHeaderProps {
   snapshot: SimulationSnapshot | null;
   activeRefClock: VirtualComponent | undefined;
   activeCompiledModel: CompiledGalModel | null;
-  onSelectProject: (target: ProjectData) => void;
-  onRenameActiveProject: (newName: string) => void;
-  onDuplicateProject: (source: ProjectData) => void;
-  onDeleteProject: (id: string) => void;
-  onOpenNewModal: () => void;
-  onImportProjectJson: () => void;
-  onExportProjectJson: () => void;
+  onOpenProjects: () => void;
   onSwitchDevice: (target: DeviceId) => void;
   onChangeSpeedGrade: (grade: NonNullable<ProjectData['speedGrade']>) => void;
   onManualSave: () => void;
@@ -61,11 +57,13 @@ interface TopIdeHeaderProps {
   onChangeRunCyclesCount: (count: number) => void;
   onChangeRunUntilNs: (ns: number) => void;
   onLogout?: () => void;
+  onAccount?: () => void;
+  onShare?: () => void;
+  projectAccess: ProjectAccess;
   onChangeSimulationMode: (mode: 'ideal' | 'timing') => void;
 }
 
 export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
-  projects,
   activeProject,
   isDirty,
   autosaveEnabled,
@@ -75,13 +73,7 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
   runUntilNs,
   snapshot,
   activeRefClock,
-  onSelectProject,
-  onRenameActiveProject,
-  onDuplicateProject,
-  onDeleteProject,
-  onOpenNewModal,
-  onImportProjectJson,
-  onExportProjectJson,
+  onOpenProjects,
   onSwitchDevice,
   onChangeSpeedGrade,
   onManualSave,
@@ -94,6 +86,9 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
   onChangeRunCyclesCount,
   onChangeRunUntilNs,
   onLogout,
+  onAccount,
+  onShare,
+  projectAccess,
   onChangeSimulationMode,
 }) => {
   const profile = getDeviceProfile(activeProject.deviceId, activeProject.speedGrade);
@@ -102,7 +97,7 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
   return (
     <header className="shrink-0 bg-[#111622] border-b border-[#1e293b] flex flex-col">
       {/* ROW 1: Brand, Projects Menu, Device/Speed, Save/Compile & Time Readout */}
-      <div className="min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-3 border-b border-[#1e293b]/80">
+      <div className="min-h-[40px] px-3 py-1.5 flex flex-wrap items-center justify-between gap-3 border-b border-[#1e293b]/80">
         <div className="flex items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <Cpu className="w-4 h-4 text-emerald-400" />
@@ -113,19 +108,9 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
 
           <span className="text-slate-600 shrink-0">·</span>
 
-          <ProjectsMenu
-            projects={projects}
-            activeProject={activeProject}
-            isDirty={isDirty}
-            autosaveEnabled={autosaveEnabled}
-            onSelectProject={onSelectProject}
-            onRenameActiveProject={onRenameActiveProject}
-            onDuplicateProject={onDuplicateProject}
-            onDeleteProject={onDeleteProject}
-            onOpenNewModal={onOpenNewModal}
-            onImportProjectJson={onImportProjectJson}
-            onExportProjectJson={onExportProjectJson}
-          />
+          <button type="button" onClick={onOpenProjects} className="flex items-center gap-1.5 rounded border border-[#1e293b] bg-[#161c2a] px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-[#1e293b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+            <FolderOpen className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" /> Projekty
+          </button>
 
           <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#0b0e14] border border-[#1e293b] min-w-0">
             <span
@@ -142,10 +127,16 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
                 (neuloženo)
               </span>
             )}
+            {projectAccess !== 'owner' && (
+              <span className="text-[10px] text-sky-300 whitespace-nowrap">
+                {projectAccess === 'reader' ? 'Pouze čtení' : 'Editor'}
+              </span>
+            )}
           </div>
 
           <select
             value={activeProject.deviceId}
+            disabled={projectAccess === 'reader'}
             onChange={(e) => onSwitchDevice(e.target.value as DeviceId)}
             className="bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono text-sky-300 shrink-0"
             title="Změnit cílový obvod GAL / CPLD projektu"
@@ -163,6 +154,7 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
                 ? activeProject.speedGrade ?? '-15'
                 : (supportedGrades[0] ?? '-10')
             }
+            disabled={projectAccess === 'reader'}
             onChange={(e) =>
               onChangeSpeedGrade(e.target.value as NonNullable<ProjectData['speedGrade']>)
             }
@@ -181,6 +173,7 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
           <button
             type="button"
             onClick={onManualSave}
+            disabled={projectAccess === 'reader'}
             title={isDirty ? 'Uložit neuložené změny' : 'Projekt je uložen'}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs whitespace-nowrap shrink-0 ${
               isDirty
@@ -191,6 +184,17 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
             <Save className="w-3.5 h-3.5" />
             <span>{isDirty ? 'Uložit *' : 'Uložit'}</span>
           </button>
+
+          {onShare && (
+            <button type="button" onClick={onShare} className="flex items-center gap-1.5 rounded border border-[#334155] px-2.5 py-1 text-xs text-slate-200 hover:bg-[#1e293b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+              <Share2 className="h-3.5 w-3.5" aria-hidden="true" /> Sdílet
+            </button>
+          )}
+          {onAccount && (
+            <button type="button" onClick={onAccount} className="flex items-center gap-1.5 rounded border border-[#334155] px-2.5 py-1 text-xs text-slate-200 hover:bg-[#1e293b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+              <Users className="h-3.5 w-3.5" aria-hidden="true" /> Účet a správa
+            </button>
+          )}
 
           <button
             type="button"

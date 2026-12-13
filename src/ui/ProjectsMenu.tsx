@@ -12,6 +12,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { ProjectData } from '../core/types';
+import { getProjectAccess } from '../core/project/storage';
 
 interface ProjectsMenuProps {
   projects: ProjectData[];
@@ -135,19 +136,21 @@ export function ProjectsMenu({
                 <input
                   autoFocus
                   type="text"
+                  aria-label="Název projektu"
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') commitRename();
                     if (e.key === 'Escape') setEditingName(false);
                   }}
-                  className="flex-1 min-w-0 bg-[#0b0e14] border border-sky-500/60 rounded px-2 py-1 text-xs text-slate-100 outline-none"
+                  className="flex-1 min-w-0 bg-[#0b0e14] border border-sky-500/60 rounded px-2 py-1 text-xs text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                 />
                 <button
                   type="button"
                   onClick={commitRename}
                   className="p-1.5 rounded bg-emerald-600/30 text-emerald-300 hover:bg-emerald-600/50"
                   title="Potvrdit název"
+                  aria-label="Potvrdit název"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
@@ -156,6 +159,7 @@ export function ProjectsMenu({
                   onClick={() => setEditingName(false)}
                   className="p-1.5 rounded bg-slate-700/40 text-slate-300 hover:bg-slate-700"
                   title="Zrušit"
+                  aria-label="Zrušit přejmenování"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -170,21 +174,22 @@ export function ProjectsMenu({
                     {activeProject.name}
                   </div>
                   <div className="text-[10px] text-slate-500 truncate">
-                    {activeProject.isExample ? 'Ukázkový projekt' : 'Vlastní lokální projekt'}
+                    {getProjectAccess(activeProject.id) === 'reader' ? 'Sdílený projekt: pouze čtení' : getProjectAccess(activeProject.id) === 'editor' ? 'Sdílený projekt: editor' : activeProject.isExample ? 'Ukázkový projekt' : 'Vlastní projekt'}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
+                  {getProjectAccess(activeProject.id) !== 'reader' && <button
                     type="button"
                     onClick={() => {
                       setNameDraft(activeProject.name);
                       setEditingName(true);
                     }}
                     title="Přejmenovat projekt"
+                    aria-label="Přejmenovat projekt"
                     className="p-1 rounded hover:bg-[#1e293b] text-slate-400 hover:text-slate-200"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                  </button>
+                  </button>}
                   <button
                     type="button"
                     onClick={() => {
@@ -192,6 +197,7 @@ export function ProjectsMenu({
                       setOpen(false);
                     }}
                     title="Vytvořit kopii projektu"
+                    aria-label="Vytvořit kopii projektu"
                     className="p-1 rounded hover:bg-[#1e293b] text-slate-400 hover:text-slate-200"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -249,19 +255,22 @@ export function ProjectsMenu({
                 return (
                   <div
                     key={p.id}
-                    onClick={() => {
-                      onSelectProject(p);
-                      setOpen(false);
-                    }}
-                    className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs cursor-pointer transition-colors ${
+                    className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs transition-colors ${
                       isSel
                         ? 'bg-[#162033] text-slate-100 border border-[#2d4066]'
                         : 'text-slate-300 hover:bg-[#161c2a] hover:text-slate-100 border border-transparent'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{p.name}</div>
-                      <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectProject(p);
+                        setOpen(false);
+                      }}
+                      className="min-w-0 flex-1 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                    >
+                      <span className="block truncate font-medium">{p.name}</span>
+                      <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500">
                         <span>
                           {p.deviceId === 'GAL16V8D'
                             ? 'GAL16V8'
@@ -273,15 +282,15 @@ export function ProjectsMenu({
                           {p.speedGrade ?? (p.deviceId.startsWith('ATF15') ? '-10' : '-15')}
                         </span>
                         <span>·</span>
-                        <span>{p.isExample ? 'ukázka' : 'vlastní'}</span>
+                        <span>{getProjectAccess(p.id) === 'reader' ? 'čtení' : getProjectAccess(p.id) === 'editor' ? 'editor' : p.isExample ? 'ukázka' : 'vlastní'}</span>
                         {isSel && (
                           <>
                             <span>·</span>
                             <span className="text-sky-400">otevřený</span>
                           </>
                         )}
-                      </div>
-                    </div>
+                      </span>
+                    </button>
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
@@ -291,19 +300,21 @@ export function ProjectsMenu({
                           setOpen(false);
                         }}
                         title="Duplikovat projekt"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#1e293b] text-slate-400 hover:text-slate-200 transition-opacity"
+                        aria-label={`Duplikovat projekt ${p.name}`}
+                        className="p-1 rounded hover:bg-[#1e293b] text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                       >
                         <Copy className="w-3 h-3" />
                       </button>
-                      {!p.isExample && (
+                      {!p.isExample && getProjectAccess(p.id) === 'owner' && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteProject(p.id);
+                            if (window.confirm(`Smazat projekt „${p.name}“?`)) onDeleteProject(p.id);
                           }}
                           title="Smazat projekt"
-                          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#1e293b] text-slate-500 hover:text-rose-400 transition-opacity"
+                          aria-label={`Smazat projekt ${p.name}`}
+                          className="p-1 rounded hover:bg-[#1e293b] text-slate-400 hover:text-rose-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

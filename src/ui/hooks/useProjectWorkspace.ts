@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compileCuplProject } from '../../core/cupl/compiler';
 import { getDeviceProfile } from '../../core/devices/profiles';
 import { buildCompiledModelFromJedec, parseJedecText } from '../../core/jedec/jedec';
-import { createExampleProjects } from '../../core/project/examples';
 import {
   checkDeviceSwitchCompatibility,
   createBlankProject,
   deleteProject,
   exportProjectToJson,
+  getProjectAccess,
   importProjectFromJson,
   loadAllProjects,
   migrateProjectDevice,
@@ -24,6 +24,7 @@ import type {
 import type { BottomTab, CenterTab } from '../layout/workspaceTypes';
 
 interface UseProjectWorkspaceParams {
+  initialProjectId?: string | null;
   initSimulator: (proj: ProjectData, model: CompiledGalModel | null) => Promise<void>;
   onResetWorkspaceSelection: () => void;
   setCenterTab: React.Dispatch<React.SetStateAction<CenterTab>>;
@@ -32,6 +33,7 @@ interface UseProjectWorkspaceParams {
 }
 
 export function useProjectWorkspace({
+  initialProjectId,
   initSimulator,
   onResetWorkspaceSelection,
   setCenterTab,
@@ -57,7 +59,18 @@ export function useProjectWorkspace({
     }
   });
   const [isDirty, setIsDirty] = useState(false);
+  const editVersion = useRef(0);
   const [pendingSwitchProject, setPendingSwitchProject] = useState<ProjectData | null>(null);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isDirty]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newProjName, setNewProjName] = useState('Muj_GAL_Projekt');
@@ -77,7 +90,8 @@ export function useProjectWorkspace({
   useEffect(() => {
     loadAllProjects().then((list) => {
       setProjects(list);
-      const preferred = list.find((p) => p.id === 'example-6502-4mhz') ?? list[0];
+      const preferred = list.find((p) => p.id === initialProjectId)
+        ?? list.find((p) => p.id === 'example-6502-4mhz') ?? list[0];
       if (preferred) {
         setActiveProject(preferred);
       }
@@ -139,12 +153,13 @@ export function useProjectWorkspace({
   useEffect(() => {
     if (!activeProject || !autosaveEnabled || !isDirty) return;
     const timer = setTimeout(async () => {
+      const version = editVersion.current;
       try {
         await saveProject(activeProject);
         setProjects((prev) =>
           prev.map((p) => (p.id === activeProject.id ? activeProject : p))
         );
-        setIsDirty(false);
+        if (editVersion.current === version) setIsDirty(false);
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Automatické uložení se nezdařilo.');
       }
@@ -153,21 +168,31 @@ export function useProjectWorkspace({
   }, [activeProject, autosaveEnabled, isDirty, showToast]);
 
   const commitActiveEdit = useCallback((updated: ProjectData) => {
+    if (getProjectAccess(updated.id) === 'reader') {
+      showToast('Projekt je sdílen pouze ke čtení.');
+      return;
+    }
+    editVersion.current += 1;
     setActiveProject(updated);
     setIsDirty(true);
-  }, []);
+  }, [showToast]);
 
   const updateProject = useCallback((updater: (prev: ProjectData) => ProjectData) => {
+    if (!activeProject || getProjectAccess(activeProject.id) === 'reader') {
+      showToast('Projekt je sdílen pouze ke čtení.');
+      return;
+    }
+    editVersion.current += 1;
     setActiveProject((prev) => (prev ? updater(prev) : prev));
     setIsDirty(true);
-  }, []);
+  }, [activeProject, showToast]);
 
   const handleCompileClick = useCallback(async () => {
     if (!activeProject) return;
     const out = runCompile(activeProject);
     if (out.success && out.compiledModel) {
       const next = { ...activeProject, simulationSourceMode: 'cupl' as const };
-      commitActiveEdit(next);
+      if (getProjectAccess(activeProject.id) !== 'reader') commitActiveEdit(next);
       await initSimulator(next, out.compiledModel);
       showToast(`Kompilace úspěšná (${out.fitResult?.utilization.usedProductTerms ?? 0} PT).`);
     } else {
@@ -178,12 +203,13 @@ export function useProjectWorkspace({
 
   const handleManualSave = useCallback(async () => {
     if (!activeProject) return;
+    const version = editVersion.current;
     try {
       await saveProject(activeProject);
       setProjects((prev) =>
         prev.map((p) => (p.id === activeProject.id ? activeProject : p))
       );
-      setIsDirty(false);
+      if (editVersion.current === version) setIsDirty(false);
       showToast(`Projekt '${activeProject.name}' uložen.`);
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Uložení projektu se nezdařilo.');
@@ -193,13 +219,13 @@ export function useProjectWorkspace({
   const handleSelectProject = useCallback(
     (target: ProjectData) => {
       if (!activeProject || target.id === activeProject.id) return;
-      if (!autosaveEnabled && isDirty) {
+      if (isDirty) {
         setPendingSwitchProject(target);
         return;
       }
       setActiveProject(target);
     },
-    [activeProject, autosaveEnabled, isDirty]
+    [activeProject, isDirty]
   );
 
   const handleDiscardPendingSwitch = useCallback(() => {
@@ -211,18 +237,25 @@ export function useProjectWorkspace({
   }, [pendingSwitchProject]);
 
   const handleSaveAndPendingSwitch = useCallback(async () => {
-    if (!activeProject || !pendingSwitchProject) return;
+    if (!activeProject || !pendingSwitchProject) return false;
     const target = pendingSwitchProject;
+    const version = editVersion.current;
     try {
       await saveProject(activeProject);
       setProjects((prev) =>
         prev.map((p) => (p.id === activeProject.id ? activeProject : p))
       );
+      if (editVersion.current !== version) {
+        showToast('Projekt se během ukládání změnil. Před přepnutím uložte nové změny.');
+        return false;
+      }
       setPendingSwitchProject(null);
       setIsDirty(false);
       setActiveProject(target);
+      return true;
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Uložení projektu se nezdařilo.');
+      return false;
     }
   }, [activeProject, pendingSwitchProject, showToast]);
 
@@ -312,8 +345,10 @@ export function useProjectWorkspace({
       setIsDirty(false);
       setNewProjectOpen(false);
       setCenterTab('editor');
+      return true;
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Vytvoření projektu se nezdařilo.');
+      return false;
     }
   }, [newProjName, newProjDevice, newProjSpeedGrade, setCenterTab, showToast]);
 
@@ -332,8 +367,10 @@ export function useProjectWorkspace({
         setActiveProject(copy);
         setIsDirty(false);
         showToast(`Vytvořena kopie '${copy.name}'.`);
+        return true;
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Kopírování projektu se nezdařilo.');
+        return false;
       }
     },
     [showToast]
@@ -345,8 +382,7 @@ export function useProjectWorkspace({
         await deleteProject(id);
         const remaining = projects.filter((p) => p.id !== id);
         if (remaining.length === 0) {
-          const examples = createExampleProjects();
-          for (const ex of examples) await saveProject(ex);
+          const examples = await loadAllProjects();
           setProjects(examples);
           setActiveProject(examples[0]);
           setIsDirty(false);
@@ -367,6 +403,10 @@ export function useProjectWorkspace({
   const handleImportJedec = useCallback(
     async (rawText: string) => {
       if (!activeProject) return;
+      if (getProjectAccess(activeProject.id) === 'reader') {
+        showToast('Projekt je sdílen pouze ke čtení.');
+        return;
+      }
       const parsed = parseJedecText(rawText, activeProject.deviceId);
       setJedecDiagnostics(parsed.diagnostics);
       if (!parsed.jedec) {
@@ -417,18 +457,24 @@ export function useProjectWorkspace({
   }, [activeProject]);
 
   const handleImportProjectJsonFile = useCallback(
-    (fileText: string) => {
+    async (fileText: string) => {
       const res = importProjectFromJson(fileText);
       if (res.project) {
-        saveProject(res.project).then(() => {
-          setProjects((prev) => [...prev, res.project!]);
-          setActiveProject(res.project!);
-          showToast(`Projekt '${res.project!.name}' importován.`);
-        }).catch((error: unknown) => {
+        const project = res.project;
+        try {
+          await saveProject(project);
+          setProjects((prev) => [...prev, project]);
+          setActiveProject(project);
+          setIsDirty(false);
+          showToast(`Projekt '${project.name}' importován.`);
+          return true;
+        } catch (error) {
           showToast(error instanceof Error ? error.message : 'Import projektu se nezdařil.');
-        });
+          return false;
+        }
       } else {
         showToast(res.error ?? 'Chyba importu.');
+        return false;
       }
     },
     [showToast]

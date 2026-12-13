@@ -2,7 +2,7 @@
 
 Webové EDA IDE pro programovatelné logické obvody **GAL16V8 (DIP20)**, **GAL22V10 (DIP24)** a standardní logické obvody řady **74HCTxx** s kompletním pracovním postupem: zdrojový kód **CUPL** nebo **grafické schéma hradel** → kompilace / syntéza a booleovská optimalizace → fitting do makrobuňky → generování **JEDEC** → interaktivní multi-čip digitální simulace → logický analyzátor, testovací sekvence a porovnání ekvivalence.
 
-V lokálním vývojovém režimu se projekty ukládají do **IndexedDB**. Docker nasazení používá vlastní **PostgreSQL** databázi, přihlášení správce a Cloudflare Tunnel pro veřejné HTTPS. Výpočty simulace běží v dedikovaném **Web Workeru**.
+V lokálním vývojovém režimu se projekty ukládají do **IndexedDB**. Docker nasazení používá vlastní **PostgreSQL** databázi, uživatelské účty a Cloudflare Tunnel pro veřejné HTTPS. Výpočty simulace běží v dedikovaném **Web Workeru**.
 
 ---
 
@@ -18,15 +18,29 @@ Požadavky: Linux server s Docker Engine a pluginem Docker Compose v2 a existuj�
    ```
 
 3. V Cloudflare Tunnel nastavte veřejnou doménu a službu `http://127.0.0.1:3003`, pokud cloudflared běží přímo na serveru nebo v hostitelské síti. Pokud běží v samostatném kontejneru, připojte jej k síti `galstudio_internal` a jako službu nastavte `http://app:3000` (jeho vlastní `127.0.0.1` není server).
-4. Otevřete nakonfigurovanou doménu přes HTTPS a na úvodní stránce vytvořte heslo správce. Nastavení účtu je jednorázové.
+4. Otevřete nakonfigurovanou doménu přes HTTPS a na úvodní stránce vytvořte heslo správce. Jeho přihlašovací jméno je `admin`; nastavení účtu je jednorázové.
 
 Při přechodu ze starší konfigurace s Caddy použijte `docker compose up -d --build --remove-orphans`, aby se odstranil starý kontejner Caddy; tento přepínač odstraní i případné další osiřelé kontejnery projektu.
 
 Databáze, heslo databáze a tajný klíč relace jsou uloženy v persistentních Docker volumes. Databáze není vystavena na veřejném portu. Přihlašovací heslo správce se ukládá jako hash; relace používá zabezpečenou `HttpOnly` cookie.
 
-### Pravidla hesla správce
+### Účty a spolupráce
 
-Před prvním nastavením lze v souboru `.env` určit minimální délku hesla (`PASSWORD_MIN_LENGTH`, výchozí hodnota 12), minimální počet druhů znaků (`PASSWORD_MIN_TYPES`, 0 až 4, výchozí hodnota 0) a jednotlivé povinné druhy (`PASSWORD_REQUIRED_TYPES`):
+Po přihlášení otevřete v horní liště **Účet a správa**. Správce zde vytváří uživatelské účty s počátečním heslem a nastavuje pravidla nových hesel. Počáteční heslo předejte bezpečnou cestou; každý uživatel si ho může ve stejném panelu změnit. Změna hesla odhlásí ostatní relace daného účtu.
+
+Po otevření aplikace se zobrazí stránka **Projekty** se složkami **Vlastní projekty**, **Demo projekty** a případně **Sdílené se mnou**. Kliknutím na projekt otevřete editor; tlačítko **Projekty** v jeho horní liště vás vrátí na přehled. Rozpracované změny při návratu zůstanou zachovány.
+
+Vlastník projektu může tlačítkem **Sdílet** přidat konkrétního uživatele jako čtenáře nebo editora. Editor může projekt upravovat, ale nemůže ho smazat ani sdílet. Vlastní projekty ostatních uživatelů nejsou bez sdílení dostupné. Čtenář si může vytvořit vlastní kopii.
+
+Vlastník může také vytvořit odkaz: **čtení** dovolí komukoli s odkazem zobrazit zdroj, zjednodušený náhled schématu a stáhnout celý projekt i bez přihlášení; **editor** vyžaduje přihlášení. Přihlášený čtenář otevře projekt v IDE bez možnosti jej uložit. Odkaz považujte za tajný a předejte jej jen zamýšleným příjemcům. Po vytvoření jej zkopírujte, později už jeho hodnotu nelze zobrazit. Zrušení odkazu odebere přístup získaný tímto odkazem, nikoli samostatně udělená oprávnění.
+
+Ukládání kontroluje verzi projektu. Pokud někdo mezitím uložil změny, pozdější uložení se odmítne a zobrazí se upozornění. Před obnovením stránky můžete své neuložené změny zachovat přes **Projekty → Exportovat projekt**.
+
+Při aktualizaci ze starší jedno-uživatelské verze se stávající heslo i projekty přiřadí účtu `admin`; po aktualizaci se znovu přihlaste. Před migrací zazálohujte databázi.
+
+### Výchozí pravidla hesel
+
+Dokud správce neuloží pravidla v administraci, lze jejich výchozí hodnoty určit v `.env`: minimální délku (`PASSWORD_MIN_LENGTH`, výchozí hodnota 12), minimální počet druhů znaků (`PASSWORD_MIN_TYPES`, 0 až 4, výchozí hodnota 0) a jednotlivé povinné druhy (`PASSWORD_REQUIRED_TYPES`):
 
 ```dotenv
 PASSWORD_MIN_LENGTH=12
@@ -34,7 +48,7 @@ PASSWORD_MIN_TYPES=3
 PASSWORD_REQUIRED_TYPES=uppercase,digit
 ```
 
-Povolené druhy jsou `lowercase` (malá písmena), `uppercase` (velká písmena), `digit` (číslice) a `symbol` (speciální znaky). Nastavení se uplatní při vytvoření hesla správce; stávající heslo se nemění. Po úpravě konfigurace spusťte `docker compose up -d`.
+Povolené druhy jsou `lowercase` (malá písmena), `uppercase` (velká písmena), `digit` (číslice) a `symbol` (speciální znaky). Po úpravě `.env` spusťte `docker compose up -d`. Pravidla uložená v administraci mají přednost před `.env` a platí při vytváření a změně hesla; stávající hesla se nemění.
 
 ### Aktualizace a záloha
 

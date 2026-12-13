@@ -100,6 +100,7 @@ interface CuplEditorProps {
   onChange: (val: string) => void;
   diagnostics: Diagnostic[];
   deviceId: DeviceId;
+  readOnly?: boolean;
   jumpToLocation?: { line: number; column: number; nonce: number } | null;
   onInsertTemplate?: (deviceId: DeviceId) => void;
 }
@@ -109,6 +110,7 @@ export function CuplEditor({
   onChange,
   diagnostics,
   deviceId,
+  readOnly = false,
   jumpToLocation,
   onInsertTemplate,
 }: CuplEditorProps) {
@@ -369,6 +371,7 @@ Q0.T = PRE; Q0.CE = EN; Q0.AR = RST; Q0.CK = CLK;`}
           onChange={(v) => onChange(v ?? '')}
           onMount={handleMount}
           options={{
+            readOnly,
             fontFamily: "'JetBrains Mono', monospace",
             fontSize: 13,
             lineHeight: 20,

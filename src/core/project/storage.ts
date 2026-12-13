@@ -7,6 +7,13 @@ const DB_VERSION = 1;
 const STORE_PROJECTS = 'projects';
 const LS_FALLBACK_KEY = 'gal_studio_projects_v1';
 const USE_SERVER_STORAGE = import.meta.env.VITE_SERVER_STORAGE === 'true';
+export type ProjectAccess = 'owner' | 'editor' | 'reader';
+const serverProjects = new Map<string, { revision: string; role: ProjectAccess }>();
+const pendingSaves = new Map<string, Promise<void>>();
+
+export function getProjectAccess(id: string): ProjectAccess {
+  return USE_SERVER_STORAGE ? serverProjects.get(id)?.role ?? 'reader' : 'owner';
+}
 
 async function serverRequest(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, {
@@ -44,9 +51,13 @@ function openDb(): Promise<IDBDatabase> {
 export async function loadAllProjects(): Promise<ProjectData[]> {
   if (USE_SERVER_STORAGE) {
     const response = await serverRequest('/api/projects', { cache: 'no-store' });
-    const projects = await response.json() as ProjectData[];
-    if (projects.length > 0) return projects;
-    const examples = createExampleProjects();
+    const records = await response.json() as { project: ProjectData; revision: string; role: ProjectAccess }[];
+    serverProjects.clear();
+    for (const record of records) {
+      serverProjects.set(record.project.id, { revision: record.revision, role: record.role });
+    }
+    if (records.length > 0) return records.map((record) => record.project);
+    const examples = createExampleProjects().map((project) => ({ ...project, id: `example_${crypto.randomUUID()}` }));
     await Promise.all(examples.map(saveProject));
     return examples.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -98,10 +109,25 @@ export async function loadAllProjects(): Promise<ProjectData[]> {
 export async function saveProject(project: ProjectData): Promise<void> {
   const updated: ProjectData = { ...project, updatedAt: Date.now() };
   if (USE_SERVER_STORAGE) {
-    await serverRequest(`/api/projects/${encodeURIComponent(updated.id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(updated),
-    });
+    const save = async () => {
+      const current = serverProjects.get(updated.id);
+      if (current?.role === 'reader') throw new Error('Projekt je sdílen pouze ke čtení.');
+      const response = await serverRequest(`/api/projects/${encodeURIComponent(updated.id)}`, {
+        method: 'PUT',
+        headers: current ? { 'If-Match': current.revision } : undefined,
+        body: JSON.stringify(updated),
+      });
+      const result = await response.json() as { revision: string };
+      serverProjects.set(updated.id, { revision: result.revision, role: current?.role ?? 'owner' });
+    };
+    const previous = pendingSaves.get(updated.id);
+    const pending = previous ? previous.then(save, save) : save();
+    pendingSaves.set(updated.id, pending);
+    try {
+      await pending;
+    } finally {
+      if (pendingSaves.get(updated.id) === pending) pendingSaves.delete(updated.id);
+    }
     return;
   }
   try {
@@ -127,6 +153,7 @@ export async function saveProject(project: ProjectData): Promise<void> {
 export async function deleteProject(id: string): Promise<void> {
   if (USE_SERVER_STORAGE) {
     await serverRequest(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    serverProjects.delete(id);
     return;
   }
   try {

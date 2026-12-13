@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { passwordMeetsPolicy, readPasswordPolicy } from '../password-policy.mjs';
 
 test('default policy preserves the existing minimum without requiring character types', () => {
