@@ -1,14 +1,21 @@
-import { evalIcOutputRule, evalLogicGate4State, getIc74xxProfile } from '../devices/ic74xx';
 import { getDeviceProfile } from '../devices/profiles';
 import { evaluateAssertionExpression, type EvalContext } from './assertions';
-import { clampWidth, getClockTimingPs, getComponentPins, getDipSwitchConfig, getEffectiveGalConfig } from './components';
+import { clampWidth, getClockTimingPs, getDipSwitchConfig, getEffectiveGalConfig } from './components';
+import { evaluateCpldChip, resolveBuriedNodeLogicalValue } from './cpldEvaluator';
+import { evaluateGalChip } from './galEvaluator';
+import {
+  evaluateBinaryCounter,
+  evaluateGateDff,
+  evaluateIc74xx,
+  evaluateLogicGate,
+} from './icSequentialEvaluator';
+import { buildNetlist, resolveAllNets, type Net } from './netlist';
 import type {
   BusDefinition,
   CompiledGalModel,
   DeviceId,
   LogicTransition,
   LogicValue,
-  ProductTerm,
   ProjectData,
   SimulationMode,
   SimulationSnapshot,
@@ -25,14 +32,6 @@ interface SimEvent {
   kind: 'driver_update' | 'clock_tick' | 'button_release' | 'gal_q_update' | 'stimulus_time';
   targetId: string; // componentId or `${componentId}:${pinId}`
   payload?: unknown;
-}
-
-interface Net {
-  id: string;
-  name: string;
-  endpoints: Array<{ componentId: string; pinId: string }>;
-  wireNames: string[];
-  value: LogicValue;
 }
 
 const MAX_HISTORY_TRANSITIONS_PER_CHANNEL = 12000;
@@ -59,18 +58,18 @@ export class DigitalSimulationEngine {
 
   // Component pin drivers: `${compId}:${pinId}` -> LogicValue
   private drivers = new Map<string, LogicValue>();
-  // Resolved net states: netId -> LogicValue
+  // Resolved net states
   private nets: Net[] = [];
   private endpointToNet = new Map<string, Net>();
   // Pin resolved state: `${compId}:${pinId}` -> LogicValue
   private pinStates = new Map<string, LogicValue>();
 
   // GAL/CPLD internal flip-flop state (physical pin polarity) per OLMC/MC index
-  private galRegQ = new Map<string, LogicValue[]>(); // compId -> array of Q per OLMC
-  private galCombVal = new Map<string, LogicValue[]>(); // compId -> array of combinational MC values (for buried NODEs)
+  private galRegQ = new Map<string, LogicValue[]>();
+  private galCombVal = new Map<string, LogicValue[]>();
   private galPrevClk = new Map<string, LogicValue>();
-  private galMcPrevClk = new Map<string, LogicValue[]>(); // compId -> per-MC clock previous state (CPLD .CK)
-  private galInputChangeTime = new Map<string, number>(); // `${compId}:${pin}` -> last transition timePs
+  private galMcPrevClk = new Map<string, LogicValue[]>();
+  private galInputChangeTime = new Map<string, number>();
   private galLastClkEdgeTime = new Map<string, number>();
 
   // Binary counter internal state
@@ -126,14 +125,16 @@ export class DigitalSimulationEngine {
     this.reset();
   }
 
-  public updateConfig(params: Partial<{
-    speedGrade?: ProjectData['speedGrade'];
-    compiledModel: CompiledGalModel | null;
-    mode: SimulationMode;
-    referenceClockId: string | null;
-    testSteps: TestStimulusStep[];
-    assertions: TestAssertion[];
-  }>): void {
+  public updateConfig(
+    params: Partial<{
+      speedGrade?: ProjectData['speedGrade'];
+      compiledModel: CompiledGalModel | null;
+      mode: SimulationMode;
+      referenceClockId: string | null;
+      testSteps: TestStimulusStep[];
+      assertions: TestAssertion[];
+    }>
+  ): void {
     if (params.speedGrade !== undefined) this.speedGrade = params.speedGrade;
     if (params.compiledModel !== undefined) this.compiledModel = params.compiledModel;
     if (params.mode !== undefined) this.mode = params.mode;
@@ -172,100 +173,22 @@ export class DigitalSimulationEngine {
     this.sameTimestampEvalCounts.clear();
     this.lastDeltaTimestamp = -1;
 
-    this.buildNetlist();
+    const built = buildNetlist(this.components, this.wires, this.deviceId, this.compiledModel);
+    this.nets = built.nets;
+    this.endpointToNet = built.endpointToNet;
+    void this.endpointToNet;
+
     this.initializeComponents();
     this.scheduleInitialEvents();
 
     // Settle initial DC state at t=0
-    this.resolveAllNets(0);
+    this.resolveNets(0);
     this.evaluateAllLogicComponents(0);
     this.processEventsAtTime(0);
     this.applyStimulusForCycle(0);
     this.settleCurrentEdgePropagation(0);
     this.recordAllChannels(this.timePs);
     this.checkAssertions('settled');
-  }
-
-  private buildNetlist(): void {
-    this.nets = [];
-    this.endpointToNet.clear();
-
-    const parent = new Map<string, string>();
-    const wireNamesByNode = new Map<string, Set<string>>();
-
-    const keyOf = (ep: { componentId: string; pinId: string }) => `${ep.componentId}:${ep.pinId}`;
-
-    // Register all component pins
-    for (const comp of this.components) {
-      const pins = getComponentPins(comp, this.deviceId, this.compiledModel);
-      for (const p of pins) {
-        const k = `${comp.id}:${p.id}`;
-        parent.set(k, k);
-      }
-    }
-
-    const find = (x: string): string => {
-      if (!parent.has(x)) parent.set(x, x);
-      let cur = x;
-      while (parent.get(cur) !== cur) {
-        cur = parent.get(cur)!;
-      }
-      let p = x;
-      while (p !== cur) {
-        const nxt = parent.get(p)!;
-        parent.set(p, cur);
-        p = nxt;
-      }
-      return cur;
-    };
-
-    const union = (a: string, b: string) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent.set(rb, ra);
-    };
-
-    for (const w of this.wires) {
-      const kf = keyOf(w.from);
-      const kt = keyOf(w.to);
-      union(kf, kt);
-      if (!wireNamesByNode.has(kf)) wireNamesByNode.set(kf, new Set());
-      if (!wireNamesByNode.has(kt)) wireNamesByNode.set(kt, new Set());
-      wireNamesByNode.get(kf)!.add(w.name);
-      wireNamesByNode.get(kt)!.add(w.name);
-    }
-
-    const groups = new Map<string, { endpoints: string[]; names: Set<string> }>();
-    for (const k of parent.keys()) {
-      const root = find(k);
-      if (!groups.has(root)) groups.set(root, { endpoints: [], names: new Set() });
-      const g = groups.get(root)!;
-      g.endpoints.push(k);
-      const wn = wireNamesByNode.get(k);
-      if (wn) {
-        for (const n of wn) g.names.add(n);
-      }
-    }
-
-    let netIdx = 0;
-    for (const [, g] of groups.entries()) {
-      const names = Array.from(g.names);
-      const netName = names[0] ?? `net_${netIdx}`;
-      const net: Net = {
-        id: `net_${netIdx++}`,
-        name: netName,
-        endpoints: g.endpoints.map((ep) => {
-          const [componentId, pinId] = ep.split(':');
-          return { componentId, pinId };
-        }),
-        wireNames: names,
-        value: 'X',
-      };
-      this.nets.push(net);
-      for (const ep of g.endpoints) {
-        this.endpointToNet.set(ep, net);
-      }
-    }
   }
 
   private initializeComponents(): void {
@@ -353,13 +276,11 @@ export class DigitalSimulationEngine {
         case 'gal_chip': {
           const eff = getEffectiveGalConfig(comp, this.deviceId, this.compiledModel);
           const chipProfile = getDeviceProfile(eff.deviceId, eff.speedGrade ?? this.speedGrade);
-          // Initialize GAL/CPLD register flip-flops to unasserted physical state
           const qArr: LogicValue[] = new Array(chipProfile.olmcs.length).fill('0');
           const combArr: LogicValue[] = new Array(chipProfile.olmcs.length).fill('0');
           const mcClkArr: LogicValue[] = new Array(chipProfile.olmcs.length).fill('X');
           if (eff.compiledModel) {
             for (const o of eff.compiledModel.olmcs) {
-              // Unasserted initial Q: physical HIGH if invertOutput (active-low), LOW if active-high
               qArr[o.olmcIndex] = o.invertOutput ? '1' : '0';
               combArr[o.olmcIndex] = o.invertOutput ? '1' : '0';
             }
@@ -375,7 +296,6 @@ export class DigitalSimulationEngine {
   }
 
   private scheduleInitialEvents(): void {
-    // Schedule first clock transitions
     for (const comp of this.components) {
       if (comp.type === 'clock') {
         const timing = getClockTimingPs(comp.props);
@@ -391,7 +311,6 @@ export class DigitalSimulationEngine {
         }
       }
     }
-    // Schedule time-based test stimulus steps
     for (const step of this.testSteps) {
       if (step.triggerType === 'time_ns') {
         const tPs = Math.max(0, Math.round(step.triggerValue * 1000));
@@ -407,7 +326,6 @@ export class DigitalSimulationEngine {
 
   private pushEvent(ev: Omit<SimEvent, 'seq'>): void {
     const full: SimEvent = { ...ev, seq: this.seqCounter++ };
-    // Binary insertion keeping earliest timePs (and lowest seq) at index 0
     let lo = 0;
     let hi = this.eventQueue.length;
     while (lo < hi) {
@@ -422,723 +340,41 @@ export class DigitalSimulationEngine {
     this.eventQueue.splice(lo, 0, full);
   }
 
-  private resolveAllNets(atTimePs: number): Set<Net> {
-    const changedNets = new Set<Net>();
-    for (const net of this.nets) {
-      let hasZero = false;
-      let hasOne = false;
-      let hasUnknown = false;
-      let hasHiZ = false;
-
-      for (const ep of net.endpoints) {
-        const epKey = `${ep.componentId}:${ep.pinId}`;
-        const drv = this.drivers.get(epKey);
-        if (!drv) continue;
-        if (drv === 'Z') {
-          hasHiZ = true;
-          continue;
-        }
-        if (drv === '0') hasZero = true;
-        else if (drv === '1') hasOne = true;
-        else if (drv === 'X') hasUnknown = true;
-      }
-
-      let resolved: LogicValue = 'Z';
-      if (hasZero && hasOne) {
-        resolved = 'X';
-        // Log contention once per conflict state
-        const existing = this.violations.some(
-          (v) => v.kind === 'contention' && v.timePs === atTimePs && v.signalName === net.name
-        );
-        if (!existing) {
-          this.violations.push({
-            id: `cont_${atTimePs}_${net.id}`,
-            timePs: atTimePs,
-            cycle: this.cycleCount,
-            kind: 'contention',
-            signalName: net.name,
-            message: `Konflikt budičů (0 vs 1) na síti '${net.name}' v čase ${this.formatTime(atTimePs)}.`,
-          });
-        }
-      } else if (hasUnknown) {
-        resolved = 'X';
-      } else if (hasOne) {
-        resolved = '1';
-      } else if (hasZero) {
-        resolved = '0';
-      } else {
-        // Actively driven Hi-Z or multi-endpoint floating net resolves to 'Z'; single unconnected input resolves to 'X'
-        resolved = hasHiZ || net.endpoints.length > 1 ? 'Z' : 'X';
-      }
-
-      if (net.value !== resolved) {
-        net.value = resolved;
-        changedNets.add(net);
-        for (const ep of net.endpoints) {
-          const epKey = `${ep.componentId}:${ep.pinId}`;
-          const prevPin = this.pinStates.get(epKey);
-          if (prevPin !== resolved) {
-            this.pinStates.set(epKey, resolved);
-            // Track GAL input change timestamps for setup/hold checks
-            if (ep.componentId.startsWith('gal') || this.components.some((c) => c.id === ep.componentId && c.type === 'gal_chip')) {
-              this.galInputChangeTime.set(epKey, atTimePs);
-            }
-          }
-        }
-      } else {
-        // Ensure pinStates populated on first pass
-        for (const ep of net.endpoints) {
-          const epKey = `${ep.componentId}:${ep.pinId}`;
-          if (!this.pinStates.has(epKey)) {
-            this.pinStates.set(epKey, resolved);
-          }
-        }
-      }
-    }
-    return changedNets;
+  private resolveNets(atTimePs: number): Set<Net> {
+    return resolveAllNets({
+      nets: this.nets,
+      drivers: this.drivers,
+      pinStates: this.pinStates,
+      components: this.components,
+      galInputChangeTime: this.galInputChangeTime,
+      violations: this.violations,
+      cycleCount: this.cycleCount,
+      atTimePs,
+      formatTime: (ps) => this.formatTime(ps),
+    });
   }
 
-  private getPinReadValue(compId: string, pinId: string): LogicValue {
+  private getPinReadValue = (compId: string, pinId: string): LogicValue => {
     const val = this.pinStates.get(`${compId}:${pinId}`);
     if (!val || val === 'Z') return 'X'; // Unconnected or Hi-Z input is NEVER treated as 0!
     return val;
-  }
+  };
 
-  private evalRow4State(
-    row: boolean[],
-    columnSources: CompiledGalModel['columnSources'],
-    galComp: VirtualComponent,
-    model: CompiledGalModel
-  ): LogicValue {
-    let anyUnknown = false;
-    for (const col of columnSources) {
-      const trueConnected = row[col.colPair * 2];
-      const compConnected = row[col.colPair * 2 + 1];
-      if (!trueConnected && !compConnected) continue;
-      if (trueConnected && compConnected) return '0'; // A & !A = 0
+  private pushGalQUpdate = (
+    timePs: number,
+    targetId: string,
+    payload: { pin: number; value: LogicValue; oeVal: LogicValue; isBuriedNode?: boolean }
+  ): void => {
+    this.pushEvent({
+      timePs,
+      kind: 'gal_q_update',
+      targetId,
+      payload,
+    });
+  };
 
-      // Determine column value: either pin state or internal registered Q feedback
-      let colVal: LogicValue = 'X';
-      if (col.kind === 'olmc_fb' && col.olmcIndex !== undefined) {
-        const olmcModel = model.olmcs[col.olmcIndex];
-        if (olmcModel && olmcModel.mode === 'registered') {
-          const qArr = this.galRegQ.get(galComp.id);
-          colVal = qArr?.[col.olmcIndex] ?? 'X';
-        } else {
-          colVal = this.getPinReadValue(galComp.id, String(col.pin));
-        }
-      } else {
-        colVal = this.getPinReadValue(galComp.id, String(col.pin));
-      }
-
-      if (colVal === 'X' || colVal === 'Z') {
-        anyUnknown = true;
-      } else {
-        const litResult = trueConnected ? colVal === '1' : colVal === '0';
-        if (!litResult) return '0'; // Short-circuit AND false!
-      }
-    }
-    return anyUnknown ? 'X' : '1';
-  }
-
-  private evalSop4State(
-    rows: boolean[][],
-    rowActive: boolean[],
-    columnSources: CompiledGalModel['columnSources'],
-    galComp: VirtualComponent,
-    model: CompiledGalModel
-  ): LogicValue {
-    let anyUnknown = false;
-    for (let i = 0; i < rows.length; i++) {
-      if (!rowActive[i]) continue;
-      const rVal = this.evalRow4State(rows[i], columnSources, galComp, model);
-      if (rVal === '1') return '1'; // Short-circuit OR true!
-      if (rVal === 'X') anyUnknown = true;
-    }
-    return anyUnknown ? 'X' : '0';
-  }
-
-  private evalCpldTerms4State(
-    terms: ProductTerm[],
-    galComp: VirtualComponent,
-    model: CompiledGalModel,
-    combOverride?: LogicValue[]
-  ): LogicValue {
-    let anyTermUnknown = false;
-    const qArr = this.galRegQ.get(galComp.id);
-    const combArr = combOverride ?? this.galCombVal.get(galComp.id);
-
-    for (const term of terms) {
-      let termUnknown = false;
-      let termFalse = false;
-      for (const [key, needHigh] of Object.entries(term.literals)) {
-        let val: LogicValue = 'X';
-        if (key.startsWith('pin:')) {
-          val = this.getPinReadValue(galComp.id, key.slice(4));
-        } else if (key.startsWith('mc:')) {
-          const mcIdx = parseInt(key.slice(3), 10);
-          const mcModel = model.olmcs[mcIdx];
-          if (mcModel?.mode === 'registered') {
-            val = qArr?.[mcIdx] ?? 'X';
-          } else if (mcModel?.isBuriedNode || mcModel?.pin === 0) {
-            val = combArr?.[mcIdx] ?? 'X';
-          } else if (mcModel && mcModel.pin > 0) {
-            val = this.getPinReadValue(galComp.id, String(mcModel.pin));
-          }
-        }
-        if (val === 'X' || val === 'Z') {
-          termUnknown = true;
-        } else {
-          const litOk = needHigh ? val === '1' : val === '0';
-          if (!litOk) {
-            termFalse = true;
-            break;
-          }
-        }
-      }
-      if (termFalse) continue;
-      if (!termUnknown) return '1'; // Short-circuit OR true
-      anyTermUnknown = true;
-    }
-    return anyTermUnknown ? 'X' : '0';
-  }
-
-  private evaluateCpldChip(
-    comp: VirtualComponent,
-    model: CompiledGalModel,
-    effDeviceId: DeviceId,
-    speedGrade: string | undefined,
-    atTimePs: number
-  ): void {
-    const profile = getDeviceProfile(effDeviceId, speedGrade ?? this.speedGrade);
-    const tPD = this.mode === 'timing' ? profile.timing.tPD_ps : 0;
-    const tCO = this.mode === 'timing' ? profile.timing.tCO_ps : 0;
-    const tOE = this.mode === 'timing' ? profile.timing.tOE_ps : 0;
-    const tAR = this.mode === 'timing' ? Math.max(1, profile.timing.tAR_ps) : 0;
-    const defaultClkPin = effDeviceId === 'ATF1504AS' ? '43' : '83';
-
-    const qArr = this.galRegQ.get(comp.id) ?? [];
-    const combArr = this.galCombVal.get(comp.id) ?? new Array<LogicValue>(model.olmcs.length).fill('0');
-    const prevCkArr = this.galMcPrevClk.get(comp.id) ?? new Array<LogicValue>(model.olmcs.length).fill('X');
-    this.galCombVal.set(comp.id, combArr);
-    this.galMcPrevClk.set(comp.id, prevCkArr);
-
-    // 1. Fixed-point settle combinational buried NODEs first so downstream outputs/FFs see updated node values
-    const combNodes = model.olmcs.filter(
-      (m) => (m.isBuriedNode || m.pin === 0) && (m.mode === 'combinational' || m.mode === 'tristate_comb')
-    );
-    for (let iter = 0; iter <= Math.min(16, combNodes.length); iter++) {
-      let changed = false;
-      for (const mc of combNodes) {
-        const raw = this.evalCpldTerms4State(mc.cpldTerms?.dataTerms ?? [], comp, model, combArr);
-        const nextVal: LogicValue =
-          raw === 'X' ? 'X' : mc.invertOutput ? (raw === '1' ? '0' : '1') : raw;
-        if (combArr[mc.olmcIndex] !== nextVal) {
-          combArr[mc.olmcIndex] = nextVal;
-          changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-
-    // 2. Evaluate all active I/O & registered macrocells
-    for (const mc of model.olmcs) {
-      if (mc.mode === 'unused' || mc.mode === 'input') continue;
-
-      let oeVal: LogicValue = '0';
-      if (!mc.isBuriedNode && mc.pin > 0) {
-        if (mc.oeMode === 'always_on') {
-          oeVal = '1';
-        } else if (mc.oeMode === 'always_off') {
-          oeVal = '0';
-        } else {
-          oeVal = this.evalCpldTerms4State(
-            mc.cpldTerms?.oeTerms ?? [{ literals: {} }],
-            comp,
-            model,
-            combArr
-          );
-        }
-      }
-
-      if (mc.mode === 'registered') {
-        const arVal = mc.cpldTerms?.arTerms
-          ? this.evalCpldTerms4State(mc.cpldTerms.arTerms, comp, model, combArr)
-          : '0';
-        const apVal = mc.cpldTerms?.apTerms
-          ? this.evalCpldTerms4State(mc.cpldTerms.apTerms, comp, model, combArr)
-          : '0';
-        const ckVal = mc.cpldTerms?.ckTerms
-          ? this.evalCpldTerms4State(mc.cpldTerms.ckTerms, comp, model, combArr)
-          : this.getPinReadValue(comp.id, defaultClkPin);
-
-        const prevCk = prevCkArr[mc.olmcIndex] ?? 'X';
-        prevCkArr[mc.olmcIndex] = ckVal;
-        const isRisingEdge = prevCk === '0' && ckVal === '1';
-        const isAmbiguousClock =
-          (prevCk === '0' && ckVal === 'X') || (prevCk === 'X' && ckVal === '1');
-
-        // Setup timing check on data/CE input pins when rising edge occurs
-        if (this.mode === 'timing' && isRisingEdge) {
-          const checkTerms = [
-            ...(mc.cpldTerms?.dataTerms ?? []),
-            ...(mc.cpldTerms?.ceTerms ?? []),
-          ];
-          const checkedPins = new Set<string>();
-          for (const t of checkTerms) {
-            for (const key of Object.keys(t.literals)) {
-              if (!key.startsWith('pin:')) continue;
-              const pinNumStr = key.slice(4);
-              if (checkedPins.has(pinNumStr)) continue;
-              checkedPins.add(pinNumStr);
-              const chgTime = this.galInputChangeTime.get(`${comp.id}:${pinNumStr}`);
-              if (chgTime !== undefined && atTimePs - chgTime < profile.timing.tSU_ps && atTimePs - chgTime > 0) {
-                const pName = model.pinNames[Number(pinNumStr)] ?? `PIN${pinNumStr}`;
-                this.violations.push({
-                  id: `tsu_${atTimePs}_${comp.id}_${pinNumStr}_${mc.olmcIndex}`,
-                  timePs: atTimePs,
-                  cycle: this.cycleCount,
-                  kind: 'timing',
-                  signalName: pName,
-                  message: `Porušení setup času (tSU) na vstupu '${pName}' pro ${mc.macrocellName ?? `MC${mc.olmcIndex + 1}`}: změna ${((atTimePs - chgTime) / 1000).toFixed(2)} ns před hranou (vyžadováno ${(profile.timing.tSU_ps / 1000).toFixed(2)} ns).`,
-                });
-              }
-            }
-          }
-        }
-
-        if (arVal === '1') {
-          const resetVal: LogicValue = mc.invertOutput ? '1' : '0';
-          if (qArr[mc.olmcIndex] !== resetVal) {
-            this.pushEvent({
-              timePs: atTimePs + tAR,
-              kind: 'gal_q_update',
-              targetId: `${comp.id}:${mc.olmcIndex}`,
-              payload: { pin: mc.pin, value: resetVal, oeVal, isBuriedNode: mc.isBuriedNode },
-            });
-          }
-        } else if (apVal === '1') {
-          const presetVal: LogicValue = mc.invertOutput ? '0' : '1';
-          if (qArr[mc.olmcIndex] !== presetVal) {
-            this.pushEvent({
-              timePs: atTimePs + tAR,
-              kind: 'gal_q_update',
-              targetId: `${comp.id}:${mc.olmcIndex}`,
-              payload: { pin: mc.pin, value: presetVal, oeVal, isBuriedNode: mc.isBuriedNode },
-            });
-          }
-        } else if (isRisingEdge) {
-          const ceVal = mc.cpldTerms?.ceTerms
-            ? this.evalCpldTerms4State(mc.cpldTerms.ceTerms, comp, model, combArr)
-            : '1';
-          let nextQ: LogicValue | null = null;
-          if (ceVal === '1') {
-            const dOrT = this.evalCpldTerms4State(
-              mc.cpldTerms?.dataTerms ?? [],
-              comp,
-              model,
-              combArr
-            );
-            if (mc.registerType === 'T') {
-              const curPhys = qArr[mc.olmcIndex] ?? 'X';
-              if (dOrT === 'X' || curPhys === 'X') {
-                nextQ = 'X';
-              } else if (dOrT === '1') {
-                nextQ = curPhys === '1' ? '0' : '1';
-              } else {
-                nextQ = curPhys;
-              }
-            } else {
-              if (dOrT === 'X') nextQ = 'X';
-              else nextQ = mc.invertOutput ? (dOrT === '1' ? '0' : '1') : dOrT;
-            }
-          } else if (ceVal === 'X') {
-            nextQ = 'X';
-          }
-          if (nextQ !== null) {
-            this.pushEvent({
-              timePs: atTimePs + tCO,
-              kind: 'gal_q_update',
-              targetId: `${comp.id}:${mc.olmcIndex}`,
-              payload: { pin: mc.pin, value: nextQ, oeVal, isBuriedNode: mc.isBuriedNode },
-            });
-          }
-        } else if (isAmbiguousClock && this.timePs > 0) {
-          this.pushEvent({
-            timePs: atTimePs + tCO,
-            kind: 'gal_q_update',
-            targetId: `${comp.id}:${mc.olmcIndex}`,
-            payload: { pin: mc.pin, value: 'X', oeVal, isBuriedNode: mc.isBuriedNode },
-          });
-        }
-
-        if (!mc.isBuriedNode && mc.pin > 0) {
-          const curQ = qArr[mc.olmcIndex] ?? 'X';
-          const outDriver: LogicValue = oeVal === '1' ? curQ : oeVal === '0' ? 'Z' : 'X';
-          this.scheduleDriverUpdate(
-            atTimePs + (oeVal !== '1' ? tOE : 0),
-            `${comp.id}:${mc.pin}`,
-            outDriver
-          );
-        }
-      } else if (!mc.isBuriedNode && mc.pin > 0) {
-        const dataSop = this.evalCpldTerms4State(
-          mc.cpldTerms?.dataTerms ?? [],
-          comp,
-          model,
-          combArr
-        );
-        let pinLogic: LogicValue = 'X';
-        if (dataSop === '0' || dataSop === '1') {
-          pinLogic = mc.invertOutput ? (dataSop === '1' ? '0' : '1') : dataSop;
-        }
-        combArr[mc.olmcIndex] = pinLogic;
-        const outDriver: LogicValue = oeVal === '1' ? pinLogic : oeVal === '0' ? 'Z' : 'X';
-        this.scheduleDriverUpdate(atTimePs + tPD, `${comp.id}:${mc.pin}`, outDriver);
-      }
-    }
-  }
-
-  private evaluateAllLogicComponents(atTimePs: number): void {
-    for (const comp of this.components) {
-      if (comp.type === 'binary_counter') {
-        const width = clampWidth(Number(comp.props.width ?? 4), 1, 8);
-        const clk = this.getPinReadValue(comp.id, 'CLK');
-        const rst = this.getPinReadValue(comp.id, 'RST');
-        const en = this.pinStates.get(`${comp.id}:EN`) === 'Z' ? '1' : this.getPinReadValue(comp.id, 'EN');
-        const prevClk = this.counterPrevClk.get(comp.id) ?? 'X';
-        this.counterPrevClk.set(comp.id, clk);
-
-        let val = this.counterValues.get(comp.id) ?? 0;
-        let updated = false;
-        if (rst === '1') {
-          val = 0;
-          updated = true;
-        } else if (prevClk === '0' && clk === '1' && en !== '0') {
-          val = (val + 1) % (1 << width);
-          updated = true;
-        }
-        if (updated) {
-          this.counterValues.set(comp.id, val);
-          for (let b = 0; b < width; b++) {
-            const bit: LogicValue = ((val >> b) & 1) === 1 ? '1' : '0';
-            this.scheduleDriverUpdate(atTimePs + (this.mode === 'timing' ? 8000 : 0), `${comp.id}:Q${b}`, bit);
-          }
-        }
-      } else if (comp.type === 'ic_74xx') {
-        const icId = String(comp.props.icId ?? '74HCT00');
-        const icProfile = getIc74xxProfile(icId);
-        const delayTpd = this.mode === 'timing' ? icProfile.tPD_ps : 0;
-        const delayToe = this.mode === 'timing' && icProfile.tOE_ps > 0 ? icProfile.tOE_ps : delayTpd;
-
-        if (icId === '74HCT74') {
-          const qPair = this.ic74State.get(comp.id) ?? ['0', '0'];
-          const prevClks = this.ic74PrevClk.get(comp.id) ?? ['X', 'X'];
-          const units = [
-            { idx: 0, clr: 1, d: 2, clk: 3, pre: 4, qPin: 5, qBarPin: 6 },
-            { idx: 1, clr: 13, d: 12, clk: 11, pre: 10, qPin: 9, qBarPin: 8 },
-          ] as const;
-          for (const u of units) {
-            const clr = this.getPinReadValue(comp.id, String(u.clr));
-            const pre = this.getPinReadValue(comp.id, String(u.pre));
-            const clk = this.getPinReadValue(comp.id, String(u.clk));
-            const dVal = this.getPinReadValue(comp.id, String(u.d));
-            const prevClk = prevClks[u.idx];
-            prevClks[u.idx] = clk;
-
-            let qOut: LogicValue = qPair[u.idx];
-            let qBarOut: LogicValue = qOut === '1' ? '0' : qOut === '0' ? '1' : 'X';
-
-            if (pre === '0' && clr === '0') {
-              qOut = '1';
-              qBarOut = '1';
-              qPair[u.idx] = '1';
-            } else if (pre === '0') {
-              qOut = '1';
-              qBarOut = '0';
-              qPair[u.idx] = '1';
-            } else if (clr === '0') {
-              qOut = '0';
-              qBarOut = '1';
-              qPair[u.idx] = '0';
-            } else if (prevClk === '0' && clk === '1') {
-              qOut = dVal === '0' || dVal === '1' ? dVal : 'X';
-              qBarOut = qOut === '1' ? '0' : qOut === '0' ? '1' : 'X';
-              qPair[u.idx] = qOut;
-            } else if (((prevClk === '0' && clk === 'X') || (prevClk === 'X' && clk === '1')) && this.timePs > 0) {
-              qOut = 'X';
-              qBarOut = 'X';
-              qPair[u.idx] = 'X';
-            }
-            this.scheduleDriverUpdate(atTimePs + delayTpd, `${comp.id}:${u.qPin}`, qOut);
-            this.scheduleDriverUpdate(atTimePs + delayTpd, `${comp.id}:${u.qBarPin}`, qBarOut);
-          }
-          this.ic74State.set(comp.id, qPair);
-          this.ic74PrevClk.set(comp.id, prevClks);
-        } else if (icId === '74HCT161') {
-          const mr = this.getPinReadValue(comp.id, '1');
-          const cp = this.getPinReadValue(comp.id, '2');
-          const pe = this.getPinReadValue(comp.id, '9');
-          const cep = this.getPinReadValue(comp.id, '7');
-          const cet = this.getPinReadValue(comp.id, '10');
-          const prevCp = this.ic161PrevClk.get(comp.id) ?? 'X';
-          this.ic161PrevClk.set(comp.id, cp);
-
-          let val = this.ic161Val.get(comp.id) ?? 0;
-          if (mr === '0') {
-            val = 0;
-          } else if (prevCp === '0' && cp === '1') {
-            if (pe === '0') {
-              const d0 = this.getPinReadValue(comp.id, '3') === '1' ? 1 : 0;
-              const d1 = this.getPinReadValue(comp.id, '4') === '1' ? 2 : 0;
-              const d2 = this.getPinReadValue(comp.id, '5') === '1' ? 4 : 0;
-              const d3 = this.getPinReadValue(comp.id, '6') === '1' ? 8 : 0;
-              val = d0 | d1 | d2 | d3;
-            } else if (cep === '1' && cet === '1') {
-              val = (val + 1) & 0xf;
-            }
-          }
-          this.ic161Val.set(comp.id, val);
-          const qPins = [14, 13, 12, 11];
-          for (let b = 0; b < 4; b++) {
-            const bit: LogicValue = ((val >> b) & 1) === 1 ? '1' : '0';
-            this.scheduleDriverUpdate(atTimePs + delayTpd, `${comp.id}:${qPins[b]}`, bit);
-          }
-          const tc: LogicValue =
-            val === 15 && cet === '1' ? '1' : val === 15 && (cet === 'X' || cet === 'Z') ? 'X' : '0';
-          this.scheduleDriverUpdate(atTimePs + delayTpd, `${comp.id}:15`, tc);
-        } else if (icId === '74HCT573') {
-          const oe = this.getPinReadValue(comp.id, '1');
-          const le = this.getPinReadValue(comp.id, '11');
-          const latches = this.ic573Latch.get(comp.id) ?? new Array<LogicValue>(8).fill('0');
-          for (let b = 0; b < 8; b++) {
-            if (le === '1') {
-              const dVal = this.getPinReadValue(comp.id, String(2 + b));
-              latches[b] = dVal === 'Z' ? 'X' : dVal;
-            } else if (le === 'X' && this.timePs > 0) {
-              const dVal = this.getPinReadValue(comp.id, String(2 + b));
-              if (dVal !== latches[b]) latches[b] = 'X';
-            }
-            let outVal: LogicValue = 'X';
-            let outDelay = delayTpd;
-            if (oe === '1') {
-              outVal = 'Z';
-              outDelay = delayToe;
-            } else if (oe === '0') {
-              outVal = latches[b];
-              outDelay = delayTpd;
-            } else {
-              outVal = 'X';
-              outDelay = delayToe;
-            }
-            this.scheduleDriverUpdate(atTimePs + outDelay, `${comp.id}:${19 - b}`, outVal);
-          }
-          this.ic573Latch.set(comp.id, latches);
-        } else {
-          for (const rule of icProfile.outputs) {
-            const { value, isOeTransition } = evalIcOutputRule(rule, (pinNum) =>
-              this.getPinReadValue(comp.id, String(pinNum))
-            );
-            const delay =
-              this.mode === 'timing'
-                ? isOeTransition && icProfile.tOE_ps > 0
-                  ? icProfile.tOE_ps
-                  : icProfile.tPD_ps
-                : 0;
-            this.scheduleDriverUpdate(atTimePs + delay, `${comp.id}:${rule.outputPin}`, value);
-          }
-        }
-      } else if (
-        comp.type === 'gate_and' ||
-        comp.type === 'gate_or' ||
-        comp.type === 'gate_nand' ||
-        comp.type === 'gate_nor' ||
-        comp.type === 'gate_xor' ||
-        comp.type === 'gate_not'
-      ) {
-        const opMap = {
-          gate_and: 'AND',
-          gate_or: 'OR',
-          gate_nand: 'NAND',
-          gate_nor: 'NOR',
-          gate_xor: 'XOR',
-          gate_not: 'NOT',
-        } as const;
-        const op = opMap[comp.type];
-        const a = this.getPinReadValue(comp.id, 'A');
-        const inputs = op === 'NOT' ? [a] : [a, this.getPinReadValue(comp.id, 'B')];
-        const outVal = evalLogicGate4State(op, inputs);
-        const delay = this.mode === 'timing' ? Number(comp.props.tPD_ps ?? 8000) : 0;
-        this.scheduleDriverUpdate(atTimePs + delay, `${comp.id}:Y`, outVal);
-      } else if (comp.type === 'gate_dff') {
-        const clk = this.getPinReadValue(comp.id, 'CLK');
-        const d = this.getPinReadValue(comp.id, 'D');
-        const prevClk = this.dffPrevClk.get(comp.id) ?? 'X';
-        this.dffPrevClk.set(comp.id, clk);
-        if (prevClk === '0' && clk === '1') {
-          const nextQ: LogicValue = d === '0' || d === '1' ? d : 'X';
-          const delay = this.mode === 'timing' ? Number(comp.props.tCO_ps ?? 10000) : 0;
-          this.scheduleDriverUpdate(atTimePs + delay, `${comp.id}:Q`, nextQ);
-        } else if (((prevClk === '0' && clk === 'X') || (prevClk === 'X' && clk === '1')) && this.timePs > 0) {
-          const delay = this.mode === 'timing' ? Number(comp.props.tCO_ps ?? 10000) : 0;
-          this.scheduleDriverUpdate(atTimePs + delay, `${comp.id}:Q`, 'X');
-        }
-      } else if (comp.type === 'gal_chip') {
-        const eff = getEffectiveGalConfig(comp, this.deviceId, this.compiledModel);
-        if (!eff.compiledModel) continue;
-        const model = eff.compiledModel;
-        if (model.isCpld) {
-          this.evaluateCpldChip(comp, model, eff.deviceId, eff.speedGrade, atTimePs);
-          continue;
-        }
-        const profile = getDeviceProfile(eff.deviceId, eff.speedGrade ?? this.speedGrade);
-        const tPD = this.mode === 'timing' ? profile.timing.tPD_ps : 0;
-        const tCO = this.mode === 'timing' ? profile.timing.tCO_ps : 0;
-        const tOE = this.mode === 'timing' ? profile.timing.tOE_ps : 0;
-        const tAR = this.mode === 'timing' ? Math.max(1, profile.timing.tAR_ps) : 0;
-
-        const clk = this.getPinReadValue(comp.id, '1');
-        const prevClk = this.galPrevClk.get(comp.id) ?? 'X';
-        this.galPrevClk.set(comp.id, clk);
-
-        const isRisingEdge = prevClk === '0' && clk === '1';
-        const isAmbiguousClock =
-          (prevClk === '0' && clk === 'X') || (prevClk === 'X' && clk === '1');
-
-        const arVal =
-          model.arRows.length > 0
-            ? this.evalSop4State(model.arRows, model.arRowActive, model.columnSources, comp, model)
-            : '0';
-        const spVal =
-          model.spRows.length > 0
-            ? this.evalSop4State(model.spRows, model.spRowActive, model.columnSources, comp, model)
-            : '0';
-
-        // Check minimum clock pulse width if in timing mode
-        if (this.mode === 'timing' && (isRisingEdge || (prevClk === '1' && clk === '0'))) {
-          const prevEdge = this.galLastClkEdgeTime.get(comp.id);
-          if (prevEdge !== undefined && atTimePs - prevEdge > 0 && atTimePs - prevEdge < profile.timing.tW_ps) {
-            this.violations.push({
-              id: `tw_${atTimePs}_${comp.id}`,
-              timePs: atTimePs,
-              cycle: this.cycleCount,
-              kind: 'timing',
-              signalName: 'CLK',
-              message: `Impulz hodin (${((atTimePs - prevEdge) / 1000).toFixed(2)} ns) je kratší než minimální tW (${(profile.timing.tW_ps / 1000).toFixed(2)} ns).`,
-            });
-          }
-          this.galLastClkEdgeTime.set(comp.id, atTimePs);
-        }
-
-        // Check setup time violation on rising edge in timing mode
-        if (this.mode === 'timing' && isRisingEdge) {
-          for (const col of model.columnSources) {
-            if (col.kind === 'pin' && col.pin !== 1) {
-              const chgTime = this.galInputChangeTime.get(`${comp.id}:${col.pin}`);
-              if (chgTime !== undefined && atTimePs - chgTime < profile.timing.tSU_ps && atTimePs - chgTime > 0) {
-                const pName = model.pinNames[col.pin] ?? `PIN${col.pin}`;
-                this.violations.push({
-                  id: `tsu_${atTimePs}_${comp.id}_${col.pin}`,
-                  timePs: atTimePs,
-                  cycle: this.cycleCount,
-                  kind: 'timing',
-                  signalName: pName,
-                  message: `Porušení setup času (tSU) na vstupu '${pName}': změna ${((atTimePs - chgTime) / 1000).toFixed(2)} ns před hranou CLK (vyžadováno ${(profile.timing.tSU_ps / 1000).toFixed(2)} ns).`,
-                });
-              }
-            }
-          }
-        }
-
-        const qArr = this.galRegQ.get(comp.id) ?? [];
-
-        for (const olmc of model.olmcs) {
-          if (olmc.mode === 'unused' || olmc.mode === 'input') continue;
-
-          // Evaluate OE
-          let oeVal: LogicValue = '0';
-          if (olmc.oeMode === 'always_on') {
-            oeVal = '1';
-          } else if (olmc.oeMode === 'always_off') {
-            oeVal = '0';
-          } else if (olmc.oeMode === 'global_pin11') {
-            const globalOePin = eff.deviceId === 'GAL20V8D' ? '13' : '11';
-            const pOe = this.getPinReadValue(comp.id, globalOePin);
-            oeVal = pOe === '0' ? '1' : pOe === '1' ? '0' : 'X'; // Active low /OE
-          } else {
-            oeVal = this.evalSop4State(olmc.oeRows, olmc.oeRowActive, model.columnSources, comp, model);
-          }
-
-          if (olmc.mode === 'registered') {
-            // Handle AR (asynchronous reset)
-            if (arVal === '1') {
-              const resetPinVal: LogicValue = olmc.invertOutput ? '1' : '0';
-              if (qArr[olmc.olmcIndex] !== resetPinVal) {
-                this.pushEvent({
-                  timePs: atTimePs + tAR,
-                  kind: 'gal_q_update',
-                  targetId: `${comp.id}:${olmc.olmcIndex}`,
-                  payload: { pin: olmc.pin, value: resetPinVal, oeVal },
-                });
-              }
-            } else if (isRisingEdge) {
-              let nextQ: LogicValue;
-              if (spVal === '1') {
-                nextQ = olmc.invertOutput ? '0' : '1';
-              } else {
-                const dSop = this.evalSop4State(
-                  olmc.dataRows,
-                  olmc.dataRowActive,
-                  model.columnSources,
-                  comp,
-                  model
-                );
-                if (dSop === 'X') nextQ = 'X';
-                else nextQ = olmc.invertOutput ? (dSop === '1' ? '0' : '1') : dSop;
-              }
-              this.pushEvent({
-                timePs: atTimePs + tCO,
-                kind: 'gal_q_update',
-                targetId: `${comp.id}:${olmc.olmcIndex}`,
-                payload: { pin: olmc.pin, value: nextQ, oeVal },
-              });
-            } else if (isAmbiguousClock && this.timePs > 0) {
-              this.pushEvent({
-                timePs: atTimePs + tCO,
-                kind: 'gal_q_update',
-                targetId: `${comp.id}:${olmc.olmcIndex}`,
-                payload: { pin: olmc.pin, value: 'X', oeVal },
-              });
-            }
-
-            // Update output driver for current Q & OE
-            const curQ = qArr[olmc.olmcIndex] ?? 'X';
-            const outDriver: LogicValue = oeVal === '1' ? curQ : oeVal === '0' ? 'Z' : 'X';
-            this.scheduleDriverUpdate(atTimePs + (oeVal !== '1' ? tOE : 0), `${comp.id}:${olmc.pin}`, outDriver);
-          } else {
-            // Combinational / Tristate combinational
-            const dataSop = this.evalSop4State(
-              olmc.dataRows,
-              olmc.dataRowActive,
-              model.columnSources,
-              comp,
-              model
-            );
-            let pinLogic: LogicValue = 'X';
-            if (dataSop === '0' || dataSop === '1') {
-              pinLogic = olmc.invertOutput ? (dataSop === '1' ? '0' : '1') : dataSop;
-            }
-            const outDriver: LogicValue = oeVal === '1' ? pinLogic : oeVal === '0' ? 'Z' : 'X';
-            this.scheduleDriverUpdate(atTimePs + tPD, `${comp.id}:${olmc.pin}`, outDriver);
-          }
-        }
-      }
-    }
-  }
-
-  private scheduleDriverUpdate(timePs: number, driverKey: string, value: LogicValue): void {
+  private scheduleDriverUpdate = (timePs: number, driverKey: string, value: LogicValue): void => {
     const existing = this.drivers.get(driverKey);
-    // Avoid redundant scheduling if identical event already queued or value unchanged and no pending override
     const pendingSame = this.eventQueue.some(
       (e) => e.kind === 'driver_update' && e.targetId === driverKey && e.timePs >= timePs && e.payload === value
     );
@@ -1147,7 +383,7 @@ export class DigitalSimulationEngine {
       return;
     }
 
-    // Inertial delay filter in timing mode: cancel pending later/same-key updates that would be swallowed
+    // Inertial delay filter in timing mode
     if (this.mode === 'timing') {
       this.eventQueue = this.eventQueue.filter(
         (e) => !(e.kind === 'driver_update' && e.targetId === driverKey && e.timePs > timePs)
@@ -1160,6 +396,78 @@ export class DigitalSimulationEngine {
       targetId: driverKey,
       payload: value,
     });
+  };
+
+  private evaluateAllLogicComponents(atTimePs: number): void {
+    const discreteHost = {
+      mode: this.mode,
+      timePs: this.timePs,
+      pinStates: this.pinStates,
+      counterValues: this.counterValues,
+      counterPrevClk: this.counterPrevClk,
+      dffPrevClk: this.dffPrevClk,
+      ic74State: this.ic74State,
+      ic74PrevClk: this.ic74PrevClk,
+      ic161Val: this.ic161Val,
+      ic161PrevClk: this.ic161PrevClk,
+      ic573Latch: this.ic573Latch,
+      getPinReadValue: this.getPinReadValue,
+      scheduleDriverUpdate: this.scheduleDriverUpdate,
+    };
+
+    for (const comp of this.components) {
+      if (comp.type === 'binary_counter') {
+        evaluateBinaryCounter(comp, atTimePs, discreteHost);
+      } else if (comp.type === 'ic_74xx') {
+        evaluateIc74xx(comp, atTimePs, discreteHost);
+      } else if (
+        comp.type === 'gate_and' ||
+        comp.type === 'gate_or' ||
+        comp.type === 'gate_nand' ||
+        comp.type === 'gate_nor' ||
+        comp.type === 'gate_xor' ||
+        comp.type === 'gate_not'
+      ) {
+        evaluateLogicGate(comp, atTimePs, discreteHost);
+      } else if (comp.type === 'gate_dff') {
+        evaluateGateDff(comp, atTimePs, discreteHost);
+      } else if (comp.type === 'gal_chip') {
+        const eff = getEffectiveGalConfig(comp, this.deviceId, this.compiledModel);
+        if (!eff.compiledModel) continue;
+        const model = eff.compiledModel;
+        if (model.isCpld) {
+          evaluateCpldChip(comp, model, eff.deviceId, eff.speedGrade, atTimePs, {
+            mode: this.mode,
+            timePs: this.timePs,
+            cycleCount: this.cycleCount,
+            defaultSpeedGrade: this.speedGrade,
+            galRegQ: this.galRegQ,
+            galCombVal: this.galCombVal,
+            galMcPrevClk: this.galMcPrevClk,
+            galInputChangeTime: this.galInputChangeTime,
+            violations: this.violations,
+            getPinReadValue: this.getPinReadValue,
+            pushGalQUpdate: this.pushGalQUpdate,
+            scheduleDriverUpdate: this.scheduleDriverUpdate,
+          });
+        } else {
+          evaluateGalChip(comp, model, eff.deviceId, eff.speedGrade, atTimePs, {
+            mode: this.mode,
+            timePs: this.timePs,
+            cycleCount: this.cycleCount,
+            defaultSpeedGrade: this.speedGrade,
+            galRegQ: this.galRegQ,
+            galPrevClk: this.galPrevClk,
+            galInputChangeTime: this.galInputChangeTime,
+            galLastClkEdgeTime: this.galLastClkEdgeTime,
+            violations: this.violations,
+            getPinReadValue: this.getPinReadValue,
+            pushGalQUpdate: this.pushGalQUpdate,
+            scheduleDriverUpdate: this.scheduleDriverUpdate,
+          });
+        }
+      }
+    }
   }
 
   private processEventsAtTime(targetTimePs: number): void {
@@ -1258,12 +566,12 @@ export class DigitalSimulationEngine {
       }
 
       if (!loopTriggered) {
-        const changed = this.resolveAllNets(batchTime);
+        const changed = this.resolveNets(batchTime);
         if (changed.size > 0 || batch.some((e) => e.kind === 'clock_tick' || e.kind === 'gal_q_update')) {
           this.evaluateAllLogicComponents(batchTime);
         }
       } else {
-        this.resolveAllNets(batchTime);
+        this.resolveNets(batchTime);
       }
 
       this.recordAllChannels(batchTime);
@@ -1274,7 +582,12 @@ export class DigitalSimulationEngine {
 
   private advanceClockTriggeredComponents(): void {
     for (const comp of this.components) {
-      if (comp.type === 'hex_generator' && Array.isArray(comp.props.sequence) && comp.props.sequence.length > 0 && comp.props.autoSequence) {
+      if (
+        comp.type === 'hex_generator' &&
+        Array.isArray(comp.props.sequence) &&
+        comp.props.sequence.length > 0 &&
+        comp.props.autoSequence
+      ) {
         const seq = comp.props.sequence as string[];
         const cursor = ((this.hexSeqCursor.get(comp.id) ?? 0) + 1) % seq.length;
         this.hexSeqCursor.set(comp.id, cursor);
@@ -1327,7 +640,7 @@ export class DigitalSimulationEngine {
     if (!comp) return;
     comp.props.value = value;
     this.drivers.set(`${componentId}:OUT`, value);
-    this.resolveAllNets(this.timePs);
+    this.resolveNets(this.timePs);
     this.evaluateAllLogicComponents(this.timePs);
     this.processEventsAtTime(this.timePs);
     this.recordAllChannels(this.timePs);
@@ -1345,14 +658,19 @@ export class DigitalSimulationEngine {
       const bit: LogicValue = ((num >> b) & 1) === 1 ? '1' : '0';
       this.drivers.set(`${comp.id}:B${b}`, bit);
     }
-    this.resolveAllNets(this.timePs);
+    this.resolveNets(this.timePs);
     this.evaluateAllLogicComponents(this.timePs);
     this.processEventsAtTime(this.timePs);
     this.recordAllChannels(this.timePs);
     if (checkSettled) this.checkAssertions('settled');
   }
 
-  public setDipSwitchBit(componentId: string, bitIndex: number, value: '0' | '1', checkSettled = true): void {
+  public setDipSwitchBit(
+    componentId: string,
+    bitIndex: number,
+    value: '0' | '1',
+    checkSettled = true
+  ): void {
     const comp = this.components.find((c) => c.id === componentId);
     if (!comp || comp.type !== 'dip_switch') return;
     const cfg = getDipSwitchConfig(comp.props);
@@ -1361,7 +679,7 @@ export class DigitalSimulationEngine {
     nextValues[bitIndex] = value;
     comp.props.values = nextValues;
     this.drivers.set(`${comp.id}:D${bitIndex}`, value);
-    this.resolveAllNets(this.timePs);
+    this.resolveNets(this.timePs);
     this.evaluateAllLogicComponents(this.timePs);
     this.processEventsAtTime(this.timePs);
     this.recordAllChannels(this.timePs);
@@ -1375,7 +693,7 @@ export class DigitalSimulationEngine {
     const idle: LogicValue = active === '1' ? '0' : '1';
     const val = Number(comp.props.pulseValue ?? comp.props.pulseNs ?? 100);
     const unit = String(comp.props.pulseUnit ?? 'ns');
-    let durationPs = val * 1000; // ns to ps
+    let durationPs = val * 1000;
     if (unit === 'us') durationPs = val * 1_000_000;
     else if (unit === 'ms') durationPs = val * 1_000_000_000;
     else if (unit === 's') durationPs = val * 1_000_000_000_000;
@@ -1387,7 +705,7 @@ export class DigitalSimulationEngine {
       targetId: `${comp.id}:OUT`,
       payload: idle,
     });
-    this.resolveAllNets(this.timePs);
+    this.resolveNets(this.timePs);
     this.evaluateAllLogicComponents(this.timePs);
     this.processEventsAtTime(this.timePs);
     this.recordAllChannels(this.timePs);
@@ -1422,7 +740,6 @@ export class DigitalSimulationEngine {
     for (const [epKey, val] of this.pinStates.entries()) {
       this.recordChannelValue(epKey, timePs, val);
     }
-    // Also record GAL/CPLD pin names and buried NODEs directly if present
     for (const galComp of this.components) {
       if (galComp.type !== 'gal_chip') continue;
       const eff = getEffectiveGalConfig(galComp, this.deviceId, this.compiledModel);
@@ -1443,18 +760,7 @@ export class DigitalSimulationEngine {
         const combArr = this.galCombVal.get(galComp.id);
         for (const mc of eff.compiledModel.olmcs) {
           if ((mc.isBuriedNode || mc.pin === 0) && mc.signalName && mc.mode !== 'unused' && mc.mode !== 'input') {
-            const rawPhys =
-              mc.mode === 'registered'
-                ? (qArr?.[mc.olmcIndex] ?? 'X')
-                : (combArr?.[mc.olmcIndex] ?? 'X');
-            const logicalVal: LogicValue =
-              rawPhys === 'X' || rawPhys === 'Z'
-                ? 'X'
-                : mc.invertOutput
-                  ? rawPhys === '1'
-                    ? '0'
-                    : '1'
-                  : rawPhys;
+            const logicalVal = resolveBuriedNodeLogicalValue(mc, qArr, combArr);
             this.recordChannelValue(mc.signalName, timePs, logicalVal);
             this.recordChannelValue(`${galComp.label}.${mc.signalName}`, timePs, logicalVal);
           }
@@ -1488,18 +794,7 @@ export class DigitalSimulationEngine {
         const combArr = this.galCombVal.get(galComp.id);
         for (const mc of eff.compiledModel.olmcs) {
           if ((mc.isBuriedNode || mc.pin === 0) && mc.signalName && mc.mode !== 'unused' && mc.mode !== 'input') {
-            const rawPhys =
-              mc.mode === 'registered'
-                ? (qArr?.[mc.olmcIndex] ?? 'X')
-                : (combArr?.[mc.olmcIndex] ?? 'X');
-            const logicalVal: LogicValue =
-              rawPhys === 'X' || rawPhys === 'Z'
-                ? 'X'
-                : mc.invertOutput
-                  ? rawPhys === '1'
-                    ? '0'
-                    : '1'
-                  : rawPhys;
+            const logicalVal = resolveBuriedNodeLogicalValue(mc, qArr, combArr);
             if (signals[mc.signalName] === undefined) {
               signals[mc.signalName] = logicalVal;
             }
@@ -1524,7 +819,6 @@ export class DigitalSimulationEngine {
       buses[bus.name] = valid ? acc : null;
     }
 
-    // Also expose HexGenerator labels as bus values!
     for (const comp of this.components) {
       if (comp.type === 'hex_generator') {
         const width = clampWidth(Number(comp.props.width ?? 4), 1, 16);
@@ -1620,7 +914,6 @@ export class DigitalSimulationEngine {
         (targetEdge === 'falling' && isFall) ||
         (targetEdge === 'any' && (isRise || isFall))
       ) {
-        // Settle combinational / tCO propagation right after clock edge
         this.settleCurrentEdgePropagation(nextTime);
         const failedSettled = this.checkAssertions('settled');
         return { haltedOnViolation: failedSettled || this.hasHaltingViolationSince(beforeViol) };
@@ -1641,7 +934,6 @@ export class DigitalSimulationEngine {
         : 10;
     const settleUntil = edgeTimePs + settleWindow;
     while (this.eventQueue.length > 0 && this.eventQueue[0].timePs <= settleUntil) {
-      // Stop right before the next clock tick if any
       if (this.eventQueue[0].kind === 'clock_tick') break;
       this.processEventsAtTime(this.eventQueue[0].timePs);
     }
@@ -1738,18 +1030,7 @@ export class DigitalSimulationEngine {
       const combArr = this.galCombVal.get(galComp.id);
       for (const mc of eff.compiledModel.olmcs) {
         if ((mc.isBuriedNode || mc.pin === 0) && mc.signalName && mc.mode !== 'unused' && mc.mode !== 'input') {
-          const rawPhys =
-            mc.mode === 'registered'
-              ? (qArr?.[mc.olmcIndex] ?? 'X')
-              : (combArr?.[mc.olmcIndex] ?? 'X');
-          const logicalVal: LogicValue =
-            rawPhys === 'X' || rawPhys === 'Z'
-              ? 'X'
-              : mc.invertOutput
-                ? rawPhys === '1'
-                  ? '0'
-                  : '1'
-                : rawPhys;
+          const logicalVal = resolveBuriedNodeLogicalValue(mc, qArr, combArr);
           if (wireStatesObj[mc.signalName] === undefined) {
             wireStatesObj[mc.signalName] = logicalVal;
           }

@@ -1,0 +1,411 @@
+import type { DeviceProfile, OlmcSpec, PinSpec } from '../types';
+
+function buildGal16v8Pins(): PinSpec[] {
+  return [
+    { pin: 1, name: 'CLK/I0', role: 'clock_in', supportsClock: true },
+    { pin: 2, name: 'I1', role: 'in' },
+    { pin: 3, name: 'I2', role: 'in' },
+    { pin: 4, name: 'I3', role: 'in' },
+    { pin: 5, name: 'I4', role: 'in' },
+    { pin: 6, name: 'I5', role: 'in' },
+    { pin: 7, name: 'I6', role: 'in' },
+    { pin: 8, name: 'I7', role: 'in' },
+    { pin: 9, name: 'I8', role: 'in' },
+    { pin: 10, name: 'GND', role: 'power', isPower: true, powerRail: 'GND' },
+    { pin: 11, name: '/OE/I9', role: 'oe_in', supportsGlobalOE: true },
+    { pin: 12, name: 'I/O7', role: 'io', olmcIndex: 7 },
+    { pin: 13, name: 'I/O6', role: 'io', olmcIndex: 6 },
+    { pin: 14, name: 'I/O5', role: 'io', olmcIndex: 5 },
+    { pin: 15, name: 'I/O4', role: 'io', olmcIndex: 4 },
+    { pin: 16, name: 'I/O3', role: 'io', olmcIndex: 3 },
+    { pin: 17, name: 'I/O2', role: 'io', olmcIndex: 2 },
+    { pin: 18, name: 'I/O1', role: 'io', olmcIndex: 1 },
+    { pin: 19, name: 'I/O0', role: 'io', olmcIndex: 0 },
+    { pin: 20, name: 'VCC', role: 'power', isPower: true, powerRail: 'VCC' },
+  ];
+}
+
+function buildGal16v8Olmcs(): OlmcSpec[] {
+  const pinMap = [19, 18, 17, 16, 15, 14, 13, 12];
+  return pinMap.map((pin, index) => ({
+    index,
+    pin,
+    maxDataProductTerms: 8,
+    hasDedicatedOeProductTerm: false,
+    supportsRegistered: true,
+    supportsCombinational: true,
+    supportsFeedback: true,
+    andRowStart: index * 8,
+    andRowCount: 8,
+  }));
+}
+
+function buildGal22v10Pins(): PinSpec[] {
+  return [
+    { pin: 1, name: 'CLK/I0', role: 'clock_in', supportsClock: true },
+    { pin: 2, name: 'I1', role: 'in' },
+    { pin: 3, name: 'I2', role: 'in' },
+    { pin: 4, name: 'I3', role: 'in' },
+    { pin: 5, name: 'I4', role: 'in' },
+    { pin: 6, name: 'I5', role: 'in' },
+    { pin: 7, name: 'I6', role: 'in' },
+    { pin: 8, name: 'I7', role: 'in' },
+    { pin: 9, name: 'I8', role: 'in' },
+    { pin: 10, name: 'I9', role: 'in' },
+    { pin: 11, name: 'I10', role: 'in' },
+    { pin: 12, name: 'GND', role: 'power', isPower: true, powerRail: 'GND' },
+    { pin: 13, name: 'I11', role: 'in' },
+    { pin: 14, name: 'I/O9', role: 'io', olmcIndex: 9 },
+    { pin: 15, name: 'I/O8', role: 'io', olmcIndex: 8 },
+    { pin: 16, name: 'I/O7', role: 'io', olmcIndex: 7 },
+    { pin: 17, name: 'I/O6', role: 'io', olmcIndex: 6 },
+    { pin: 18, name: 'I/O5', role: 'io', olmcIndex: 5 },
+    { pin: 19, name: 'I/O4', role: 'io', olmcIndex: 4 },
+    { pin: 20, name: 'I/O3', role: 'io', olmcIndex: 3 },
+    { pin: 21, name: 'I/O2', role: 'io', olmcIndex: 2 },
+    { pin: 22, name: 'I/O1', role: 'io', olmcIndex: 1 },
+    { pin: 23, name: 'I/O0', role: 'io', olmcIndex: 0 },
+    { pin: 24, name: 'VCC', role: 'power', isPower: true, powerRail: 'VCC' },
+  ];
+}
+
+function buildGal22v10Olmcs(): OlmcSpec[] {
+  const specs: Array<{ pin: number; pt: number }> = [
+    { pin: 23, pt: 8 },
+    { pin: 22, pt: 10 },
+    { pin: 21, pt: 12 },
+    { pin: 20, pt: 14 },
+    { pin: 19, pt: 16 },
+    { pin: 18, pt: 16 },
+    { pin: 17, pt: 14 },
+    { pin: 16, pt: 12 },
+    { pin: 15, pt: 10 },
+    { pin: 14, pt: 8 },
+  ];
+  let cursor = 1;
+  return specs.map((item, index) => {
+    const rowCount = 1 + item.pt;
+    const olmc: OlmcSpec = {
+      index,
+      pin: item.pin,
+      maxDataProductTerms: item.pt,
+      hasDedicatedOeProductTerm: true,
+      supportsRegistered: true,
+      supportsCombinational: true,
+      supportsFeedback: true,
+      andRowStart: cursor,
+      andRowCount: rowCount,
+    };
+    cursor += rowCount;
+    return olmc;
+  });
+}
+
+function buildGal20v8Pins(): PinSpec[] {
+  return [
+    { pin: 1, name: 'CLK/I0', role: 'clock_in', supportsClock: true },
+    { pin: 2, name: 'I1', role: 'in' },
+    { pin: 3, name: 'I2', role: 'in' },
+    { pin: 4, name: 'I3', role: 'in' },
+    { pin: 5, name: 'I4', role: 'in' },
+    { pin: 6, name: 'I5', role: 'in' },
+    { pin: 7, name: 'I6', role: 'in' },
+    { pin: 8, name: 'I7', role: 'in' },
+    { pin: 9, name: 'I8', role: 'in' },
+    { pin: 10, name: 'I9', role: 'in' },
+    { pin: 11, name: 'I10', role: 'in' },
+    { pin: 12, name: 'GND', role: 'power', isPower: true, powerRail: 'GND' },
+    { pin: 13, name: '/OE/I11', role: 'oe_in', supportsGlobalOE: true },
+    { pin: 14, name: 'I12', role: 'in' },
+    { pin: 15, name: 'I/O7', role: 'io', olmcIndex: 7 },
+    { pin: 16, name: 'I/O6', role: 'io', olmcIndex: 6 },
+    { pin: 17, name: 'I/O5', role: 'io', olmcIndex: 5 },
+    { pin: 18, name: 'I/O4', role: 'io', olmcIndex: 4 },
+    { pin: 19, name: 'I/O3', role: 'io', olmcIndex: 3 },
+    { pin: 20, name: 'I/O2', role: 'io', olmcIndex: 2 },
+    { pin: 21, name: 'I/O1', role: 'io', olmcIndex: 1 },
+    { pin: 22, name: 'I/O0', role: 'io', olmcIndex: 0 },
+    { pin: 23, name: 'I13', role: 'in' },
+    { pin: 24, name: 'VCC', role: 'power', isPower: true, powerRail: 'VCC' },
+  ];
+}
+
+function buildGal20v8Olmcs(): OlmcSpec[] {
+  const pinMap = [22, 21, 20, 19, 18, 17, 16, 15];
+  return pinMap.map((pin, index) => ({
+    index,
+    pin,
+    maxDataProductTerms: 8,
+    hasDedicatedOeProductTerm: false,
+    supportsRegistered: true,
+    supportsCombinational: true,
+    supportsFeedback: true,
+    andRowStart: index * 8,
+    andRowCount: 8,
+  }));
+}
+
+export const GAL16V8D_PROFILE: DeviceProfile = {
+  id: 'GAL16V8D',
+  displayName: 'GAL16V8D-15LP',
+  variant: 'GAL16V8D (Lattice-compatible 20-pin CMOS PLD)',
+  revision: 'Rev D / 15ns Speed Grade',
+  packageType: 'DIP20',
+  pinCount: 20,
+  verificationStatus: 'datasheet-reference',
+  verificationNote:
+    'Fuse map (2194 fuses) and global Simple/Complex/Registered modes modeled from Lattice GAL16V8D datasheet. Not yet certified against physical hardware programmer (V1.1).',
+  pins: buildGal16v8Pins(),
+  olmcs: buildGal16v8Olmcs(),
+  matrixCols: 32,
+  matrixRows: 64,
+  totalFuses: 2194,
+  hasGlobalModes: true,
+  supportsAsyncReset: false,
+  supportsSyncPreset: false,
+  supportedSpeedGrades: ['-5', '-7', '-10', '-15', '-25'],
+  timing: {
+    grade: '-15',
+    tPD_ps: 15000,
+    tCO_ps: 10000,
+    tSU_ps: 12000,
+    tH_ps: 0,
+    tOE_ps: 15000,
+    tW_ps: 8000,
+    tAR_ps: 0,
+  },
+};
+
+export const GAL22V10D_PROFILE: DeviceProfile = {
+  id: 'GAL22V10D',
+  displayName: 'GAL22V10D-15LP',
+  variant: 'GAL22V10D (Lattice-compatible 24-pin CMOS PLD)',
+  revision: 'Rev D / 15ns Speed Grade',
+  packageType: 'DIP24',
+  pinCount: 24,
+  verificationStatus: 'datasheet-reference',
+  verificationNote:
+    'Fuse map (5892 fuses), asymmetric OLMC capacities (8-16 PTs), and global AR/SP rows modeled from Lattice GAL22V10D datasheet. Not yet certified against physical hardware programmer (V1.1).',
+  pins: buildGal22v10Pins(),
+  olmcs: buildGal22v10Olmcs(),
+  matrixCols: 44,
+  matrixRows: 132,
+  totalFuses: 5892,
+  hasGlobalModes: false,
+  supportsAsyncReset: true,
+  supportsSyncPreset: true,
+  supportedSpeedGrades: ['-5', '-7', '-10', '-15', '-25'],
+  timing: {
+    grade: '-15',
+    tPD_ps: 15000,
+    tCO_ps: 10000,
+    tSU_ps: 12000,
+    tH_ps: 0,
+    tOE_ps: 15000,
+    tW_ps: 8000,
+    tAR_ps: 18000,
+  },
+};
+
+export const GAL20V8D_PROFILE: DeviceProfile = {
+  id: 'GAL20V8D',
+  displayName: 'GAL20V8D-15LP',
+  variant: 'GAL20V8D (Lattice-compatible 24-pin CMOS PLD)',
+  revision: 'Rev D / 15ns Speed Grade',
+  packageType: 'DIP24',
+  pinCount: 24,
+  verificationStatus: 'datasheet-reference',
+  verificationNote:
+    'Fuse map (2706 fuses, 64×40 AND matrix) and global Simple/Complex/Registered modes modeled from Lattice GAL20V8 datasheet. Not yet certified against physical hardware programmer (V1.1).',
+  pins: buildGal20v8Pins(),
+  olmcs: buildGal20v8Olmcs(),
+  matrixCols: 40,
+  matrixRows: 64,
+  totalFuses: 2706,
+  hasGlobalModes: true,
+  supportsAsyncReset: false,
+  supportsSyncPreset: false,
+  supportedSpeedGrades: ['-5', '-7', '-10', '-15', '-25'],
+  timing: {
+    grade: '-15',
+    tPD_ps: 15000,
+    tCO_ps: 10000,
+    tSU_ps: 12000,
+    tH_ps: 0,
+    tOE_ps: 15000,
+    tW_ps: 8000,
+    tAR_ps: 0,
+  },
+};
+
+export type ColumnSourceEntry = {
+  colPair: number;
+  pin: number;
+  kind: 'pin' | 'olmc_fb';
+  olmcIndex?: number;
+};
+
+export function getGal20v8ColumnSources(
+  mode: 'simple' | 'complex' | 'registered'
+): ColumnSourceEntry[] {
+  if (mode === 'simple') {
+    return [
+      { colPair: 0, pin: 2, kind: 'pin' },
+      { colPair: 1, pin: 1, kind: 'pin' },
+      { colPair: 2, pin: 3, kind: 'pin' },
+      { colPair: 3, pin: 23, kind: 'pin' },
+      { colPair: 4, pin: 4, kind: 'pin' },
+      { colPair: 5, pin: 22, kind: 'olmc_fb', olmcIndex: 0 },
+      { colPair: 6, pin: 5, kind: 'pin' },
+      { colPair: 7, pin: 21, kind: 'olmc_fb', olmcIndex: 1 },
+      { colPair: 8, pin: 6, kind: 'pin' },
+      { colPair: 9, pin: 20, kind: 'olmc_fb', olmcIndex: 2 },
+      { colPair: 10, pin: 7, kind: 'pin' },
+      { colPair: 11, pin: 17, kind: 'olmc_fb', olmcIndex: 5 },
+      { colPair: 12, pin: 8, kind: 'pin' },
+      { colPair: 13, pin: 16, kind: 'olmc_fb', olmcIndex: 6 },
+      { colPair: 14, pin: 9, kind: 'pin' },
+      { colPair: 15, pin: 15, kind: 'olmc_fb', olmcIndex: 7 },
+      { colPair: 16, pin: 10, kind: 'pin' },
+      { colPair: 17, pin: 14, kind: 'pin' },
+      { colPair: 18, pin: 11, kind: 'pin' },
+      { colPair: 19, pin: 13, kind: 'pin' },
+    ];
+  }
+  if (mode === 'complex') {
+    return [
+      { colPair: 0, pin: 2, kind: 'pin' },
+      { colPair: 1, pin: 1, kind: 'pin' },
+      { colPair: 2, pin: 3, kind: 'pin' },
+      { colPair: 3, pin: 23, kind: 'pin' },
+      { colPair: 4, pin: 4, kind: 'pin' },
+      { colPair: 5, pin: 21, kind: 'olmc_fb', olmcIndex: 1 },
+      { colPair: 6, pin: 5, kind: 'pin' },
+      { colPair: 7, pin: 20, kind: 'olmc_fb', olmcIndex: 2 },
+      { colPair: 8, pin: 6, kind: 'pin' },
+      { colPair: 9, pin: 19, kind: 'olmc_fb', olmcIndex: 3 },
+      { colPair: 10, pin: 7, kind: 'pin' },
+      { colPair: 11, pin: 18, kind: 'olmc_fb', olmcIndex: 4 },
+      { colPair: 12, pin: 8, kind: 'pin' },
+      { colPair: 13, pin: 17, kind: 'olmc_fb', olmcIndex: 5 },
+      { colPair: 14, pin: 9, kind: 'pin' },
+      { colPair: 15, pin: 16, kind: 'olmc_fb', olmcIndex: 6 },
+      { colPair: 16, pin: 10, kind: 'pin' },
+      { colPair: 17, pin: 14, kind: 'pin' },
+      { colPair: 18, pin: 11, kind: 'pin' },
+      { colPair: 19, pin: 13, kind: 'pin' },
+    ];
+  }
+  return [
+    { colPair: 0, pin: 2, kind: 'pin' },
+    { colPair: 1, pin: 23, kind: 'pin' },
+    { colPair: 2, pin: 3, kind: 'pin' },
+    { colPair: 3, pin: 22, kind: 'olmc_fb', olmcIndex: 0 },
+    { colPair: 4, pin: 4, kind: 'pin' },
+    { colPair: 5, pin: 21, kind: 'olmc_fb', olmcIndex: 1 },
+    { colPair: 6, pin: 5, kind: 'pin' },
+    { colPair: 7, pin: 20, kind: 'olmc_fb', olmcIndex: 2 },
+    { colPair: 8, pin: 6, kind: 'pin' },
+    { colPair: 9, pin: 19, kind: 'olmc_fb', olmcIndex: 3 },
+    { colPair: 10, pin: 7, kind: 'pin' },
+    { colPair: 11, pin: 18, kind: 'olmc_fb', olmcIndex: 4 },
+    { colPair: 12, pin: 8, kind: 'pin' },
+    { colPair: 13, pin: 17, kind: 'olmc_fb', olmcIndex: 5 },
+    { colPair: 14, pin: 9, kind: 'pin' },
+    { colPair: 15, pin: 16, kind: 'olmc_fb', olmcIndex: 6 },
+    { colPair: 16, pin: 10, kind: 'pin' },
+    { colPair: 17, pin: 15, kind: 'olmc_fb', olmcIndex: 7 },
+    { colPair: 18, pin: 11, kind: 'pin' },
+    { colPair: 19, pin: 14, kind: 'pin' },
+  ];
+}
+
+export function getGal16v8ColumnSources(
+  mode: 'simple' | 'complex' | 'registered'
+): ColumnSourceEntry[] {
+  if (mode === 'simple') {
+    return [
+      { colPair: 0, pin: 2, kind: 'pin' },
+      { colPair: 1, pin: 1, kind: 'pin' },
+      { colPair: 2, pin: 3, kind: 'pin' },
+      { colPair: 3, pin: 19, kind: 'olmc_fb', olmcIndex: 0 },
+      { colPair: 4, pin: 4, kind: 'pin' },
+      { colPair: 5, pin: 18, kind: 'olmc_fb', olmcIndex: 1 },
+      { colPair: 6, pin: 5, kind: 'pin' },
+      { colPair: 7, pin: 17, kind: 'olmc_fb', olmcIndex: 2 },
+      { colPair: 8, pin: 6, kind: 'pin' },
+      { colPair: 9, pin: 14, kind: 'olmc_fb', olmcIndex: 5 },
+      { colPair: 10, pin: 7, kind: 'pin' },
+      { colPair: 11, pin: 13, kind: 'olmc_fb', olmcIndex: 6 },
+      { colPair: 12, pin: 8, kind: 'pin' },
+      { colPair: 13, pin: 12, kind: 'olmc_fb', olmcIndex: 7 },
+      { colPair: 14, pin: 9, kind: 'pin' },
+      { colPair: 15, pin: 11, kind: 'pin' },
+    ];
+  }
+  if (mode === 'complex') {
+    return [
+      { colPair: 0, pin: 2, kind: 'pin' },
+      { colPair: 1, pin: 1, kind: 'pin' },
+      { colPair: 2, pin: 3, kind: 'pin' },
+      { colPair: 3, pin: 18, kind: 'olmc_fb', olmcIndex: 1 },
+      { colPair: 4, pin: 4, kind: 'pin' },
+      { colPair: 5, pin: 17, kind: 'olmc_fb', olmcIndex: 2 },
+      { colPair: 6, pin: 5, kind: 'pin' },
+      { colPair: 7, pin: 16, kind: 'olmc_fb', olmcIndex: 3 },
+      { colPair: 8, pin: 6, kind: 'pin' },
+      { colPair: 9, pin: 15, kind: 'olmc_fb', olmcIndex: 4 },
+      { colPair: 10, pin: 7, kind: 'pin' },
+      { colPair: 11, pin: 14, kind: 'olmc_fb', olmcIndex: 5 },
+      { colPair: 12, pin: 8, kind: 'pin' },
+      { colPair: 13, pin: 13, kind: 'olmc_fb', olmcIndex: 6 },
+      { colPair: 14, pin: 9, kind: 'pin' },
+      { colPair: 15, pin: 11, kind: 'pin' },
+    ];
+  }
+  return [
+    { colPair: 0, pin: 2, kind: 'pin' },
+    { colPair: 1, pin: 19, kind: 'olmc_fb', olmcIndex: 0 },
+    { colPair: 2, pin: 3, kind: 'pin' },
+    { colPair: 3, pin: 18, kind: 'olmc_fb', olmcIndex: 1 },
+    { colPair: 4, pin: 4, kind: 'pin' },
+    { colPair: 5, pin: 17, kind: 'olmc_fb', olmcIndex: 2 },
+    { colPair: 6, pin: 5, kind: 'pin' },
+    { colPair: 7, pin: 16, kind: 'olmc_fb', olmcIndex: 3 },
+    { colPair: 8, pin: 6, kind: 'pin' },
+    { colPair: 9, pin: 15, kind: 'olmc_fb', olmcIndex: 4 },
+    { colPair: 10, pin: 7, kind: 'pin' },
+    { colPair: 11, pin: 14, kind: 'olmc_fb', olmcIndex: 5 },
+    { colPair: 12, pin: 8, kind: 'pin' },
+    { colPair: 13, pin: 13, kind: 'olmc_fb', olmcIndex: 6 },
+    { colPair: 14, pin: 9, kind: 'pin' },
+    { colPair: 15, pin: 12, kind: 'olmc_fb', olmcIndex: 7 },
+  ];
+}
+
+export function getGal22v10ColumnSources(): ColumnSourceEntry[] {
+  return [
+    { colPair: 0, pin: 1, kind: 'pin' },
+    { colPair: 1, pin: 23, kind: 'olmc_fb', olmcIndex: 0 },
+    { colPair: 2, pin: 2, kind: 'pin' },
+    { colPair: 3, pin: 22, kind: 'olmc_fb', olmcIndex: 1 },
+    { colPair: 4, pin: 3, kind: 'pin' },
+    { colPair: 5, pin: 21, kind: 'olmc_fb', olmcIndex: 2 },
+    { colPair: 6, pin: 4, kind: 'pin' },
+    { colPair: 7, pin: 20, kind: 'olmc_fb', olmcIndex: 3 },
+    { colPair: 8, pin: 5, kind: 'pin' },
+    { colPair: 9, pin: 19, kind: 'olmc_fb', olmcIndex: 4 },
+    { colPair: 10, pin: 6, kind: 'pin' },
+    { colPair: 11, pin: 18, kind: 'olmc_fb', olmcIndex: 5 },
+    { colPair: 12, pin: 7, kind: 'pin' },
+    { colPair: 13, pin: 17, kind: 'olmc_fb', olmcIndex: 6 },
+    { colPair: 14, pin: 8, kind: 'pin' },
+    { colPair: 15, pin: 16, kind: 'olmc_fb', olmcIndex: 7 },
+    { colPair: 16, pin: 9, kind: 'pin' },
+    { colPair: 17, pin: 15, kind: 'olmc_fb', olmcIndex: 8 },
+    { colPair: 18, pin: 10, kind: 'pin' },
+    { colPair: 19, pin: 14, kind: 'olmc_fb', olmcIndex: 9 },
+    { colPair: 20, pin: 11, kind: 'pin' },
+    { colPair: 21, pin: 13, kind: 'pin' },
+  ];
+}
