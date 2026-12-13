@@ -1,14 +1,50 @@
 # GAL Studio (V1.0 + V2 Obecná digitální laboratoř)
 
-Lokální webové EDA IDE pro programovatelné logické obvody **GAL16V8 (DIP20)**, **GAL22V10 (DIP24)** a standardní logické obvody řady **74HCTxx** s kompletním pracovním postupem: zdrojový kód **CUPL** nebo **grafické schéma hradel** → kompilace / syntéza a booleovská optimalizace → fitting do makrobuňky → generování **JEDEC** → interaktivní multi-čip digitální simulace → logický analyzátor, testovací sekvence a porovnání ekvivalence.
+Webové EDA IDE pro programovatelné logické obvody **GAL16V8 (DIP20)**, **GAL22V10 (DIP24)** a standardní logické obvody řady **74HCTxx** s kompletním pracovním postupem: zdrojový kód **CUPL** nebo **grafické schéma hradel** → kompilace / syntéza a booleovská optimalizace → fitting do makrobuňky → generování **JEDEC** → interaktivní multi-čip digitální simulace → logický analyzátor, testovací sekvence a porovnání ekvivalence.
 
-Aplikace běží kompletně lokálně v prohlížeči bez účtů, cloudu, Firebase nebo externích CDN. Projekty se ukládají lokálně do **IndexedDB** a výpočty simulace běží v dedikovaném **Web Workeru**.
+V lokálním vývojovém režimu se projekty ukládají do **IndexedDB**. Docker nasazení používá vlastní **PostgreSQL** databázi, přihlášení správce a Cloudflare Tunnel pro veřejné HTTPS. Výpočty simulace běží v dedikovaném **Web Workeru**.
+
+---
+
+## Nasazení na server přes Docker Compose
+
+Požadavky: Linux server s Docker Engine a pluginem Docker Compose v2 a existující Cloudflare Tunnel. Aplikace naslouchá pouze na `127.0.0.1:3003`; porty 80 a 443 na serveru nepotřebuje.
+
+1. Nahrajte obsah repozitáře do adresáře na serveru včetně `package-lock.json`. Docker build tento soubor vyžaduje pro `npm ci`; při nasazení přes Git jej nezapomeňte zahrnout do commitu.
+2. V adresáři projektu spusťte:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. V Cloudflare Tunnel nastavte veřejnou doménu a službu `http://127.0.0.1:3003`, pokud cloudflared běží přímo na serveru nebo v hostitelské síti. Pokud běží v samostatném kontejneru, připojte jej k síti `galstudio_internal` a jako službu nastavte `http://app:3000` (jeho vlastní `127.0.0.1` není server).
+4. Otevřete nakonfigurovanou doménu přes HTTPS a na úvodní stránce vytvořte heslo správce. Nastavení účtu je jednorázové.
+
+Při přechodu ze starší konfigurace s Caddy použijte `docker compose up -d --build --remove-orphans`, aby se odstranil starý kontejner Caddy; tento přepínač odstraní i případné další osiřelé kontejnery projektu.
+
+Databáze, heslo databáze a tajný klíč relace jsou uloženy v persistentních Docker volumes. Databáze není vystavena na veřejném portu. Přihlašovací heslo správce se ukládá jako hash; relace používá zabezpečenou `HttpOnly` cookie.
+
+### Aktualizace a záloha
+
+Pro aktualizaci nahrajte nové soubory repozitáře a spusťte stejný příkaz:
+
+```bash
+docker compose up -d --build
+```
+
+Server při startu automaticky provede dosud nepoužité SQL migrace z `server/migrations/` ještě před zpřístupněním aplikace. Migrace se zaznamenávají v databázi a každá běží v transakci. Před aktualizací doporučujeme databázi zazálohovat:
+
+```bash
+docker compose exec -T db pg_dump -U galstudio -d galstudio > galstudio-backup.sql
+```
+
+`docker compose down` kontejnery zastaví, ale data ponechá. **Nepoužívejte `docker compose down -v`**, pokud nechcete smazat databázi a vygenerovaná tajemství.
 
 ---
 
 ## Lokální spuštění a testy
 
-Požadavky: **Node.js 20+** a **npm**.
+Požadavky: **Node.js 22.12+** a **npm**.
 
 ```bash
 # 1. Instalace závislostí
@@ -24,7 +60,7 @@ npm test
 npm run build
 ```
 
-Aplikace neobsahuje žádné serverové API ani síťové závislosti — veškeré fonty (`@fontsource/ibm-plex-sans`, `@fontsource/jetbrains-mono`) a Monaco Editor jsou zabalené lokálně, takže je připravena pro budoucí desktopové zabalení přes **Tauri** (Windows / Linux).
+Lokální vývojový server používá IndexedDB bez přihlášení. Produkční Docker build zapíná API pro PostgreSQL; veškeré fonty (`@fontsource/ibm-plex-sans`, `@fontsource/jetbrains-mono`) a Monaco Editor jsou zabalené lokálně.
 
 ---
 
@@ -41,7 +77,7 @@ Jádro aplikace je striktně odděleno od Reactu, DOM a úložiště prohlíže�
 - `src/core/synth/` — V2 grafická syntéza vybraného podgrafu hradel/74HCTxx do `GAL16V8D`/`GAL22V10D` (`schematicSynth.ts`) a engine pro oddělené hodnocení **funkční shody** (`Ideal Logic`) a **časové shody** (`Timing Simulation`) na identických vstupních vektorech (`comparator.ts`).
 - `src/core/sim/` — deterministický event-driven simulátor v celočíselném virtuálním čase (`ps`), 4-stavová logika (`0`, `1`, `Z`, `X`), více čipů GAL i 74HCTxx v jednom schématu, hradla (`AND`, `OR`, `NAND`, `NOR`, `XOR`, `NOT`, `DFF`), detekce konfliktů budičů a kombinačních smyček, režimy `Ideal Logic` a `Timing`, vyhodnocování assertions, CSV/VCD export.
 - `src/core/workers/` — Web Worker (`simWorker.ts`) a `SimulationClient`.
-- `src/core/project/` — IndexedDB úložiště, verzovaný JSON import/export, kontrola kompatibility při změně čipu a 7 ukázkových projektů (5 × V1 + 2 × V2).
+- `src/core/project/` — úložiště IndexedDB pro lokální vývoj a serverový adaptér pro Docker, verzovaný JSON import/export, kontrola kompatibility při změně čipu a 7 ukázkových projektů (5 × V1 + 2 × V2).
 - `src/ui/` — Monaco CUPL Editor, SVG Virtuální laboratoř (s hradly, 74HCTxx pouzdry a výběrem podgrafu), `Compare (V2)` pohled, Canvas Logický analyzátor, Pinout, Resource Viewer, Fuse Map Viewer, Test Sequences a Compilation Report.
 
 ---

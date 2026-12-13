@@ -18,7 +18,7 @@ import {
 import { TopIdeHeader } from './ui/layout/TopIdeHeader';
 import type { BottomTab, CenterTab } from './ui/layout/workspaceTypes';
 
-export default function App() {
+export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   const [centerTab, setCenterTab] = useState<CenterTab>('simulation');
   const [bottomTab, setBottomTab] = useState<BottomTab>('analyzer');
 
@@ -123,7 +123,18 @@ export default function App() {
   if (!activeProject) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#0b0e14] text-slate-300 text-sm">
-        Načítání pracovního prostředí GAL Studio…
+        {workspace.loadError ? (
+          <div className="max-w-lg px-6 text-center">
+            <p className="mb-3 text-rose-300">Projekty se nepodařilo načíst: {workspace.loadError}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded border border-slate-600 px-3 py-1.5 hover:bg-slate-800"
+            >
+              Zkusit znovu
+            </button>
+          </div>
+        ) : 'Načítání pracovního prostředí GAL Studio…'}
       </div>
     );
   }
@@ -237,6 +248,7 @@ export default function App() {
         onChangeSimRunSpeed={sim.setSimRunSpeed}
         onChangeRunCyclesCount={sim.setRunCyclesCount}
         onChangeRunUntilNs={sim.setRunUntilNs}
+        onLogout={onLogout}
         onChangeSimulationMode={(mode) => {
           const updated = { ...activeProject, simulationMode: mode };
           workspace.commitActiveEdit(updated);

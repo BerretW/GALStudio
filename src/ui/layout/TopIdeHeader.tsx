@@ -4,6 +4,7 @@ import {
   Hammer,
   Pause,
   Play,
+  LogOut,
   RotateCcw,
   Save,
   Square,
@@ -59,6 +60,7 @@ interface TopIdeHeaderProps {
   onChangeSimRunSpeed: (speed: 'auto' | 'half_cycle' | 'fast') => void;
   onChangeRunCyclesCount: (count: number) => void;
   onChangeRunUntilNs: (ns: number) => void;
+  onLogout?: () => void;
   onChangeSimulationMode: (mode: 'ideal' | 'timing') => void;
 }
 
@@ -91,6 +93,7 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
   onChangeSimRunSpeed,
   onChangeRunCyclesCount,
   onChangeRunUntilNs,
+  onLogout,
   onChangeSimulationMode,
 }) => {
   const profile = getDeviceProfile(activeProject.deviceId, activeProject.speedGrade);
@@ -210,6 +213,18 @@ export const TopIdeHeader: React.FC<TopIdeHeaderProps> = ({
             <Hammer className="w-3.5 h-3.5" />
             <span>Compile</span>
           </button>
+
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Odhlásit se"
+              aria-label="Odhlásit se"
+              className="p-1.5 rounded border border-[#1e293b] bg-[#161c2a] text-slate-300 hover:bg-[#1e293b]"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <div className="h-4 w-px bg-[#1e293b] mx-0.5" />
 

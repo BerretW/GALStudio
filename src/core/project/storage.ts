@@ -6,6 +6,22 @@ const DB_NAME = 'gal_studio_db';
 const DB_VERSION = 1;
 const STORE_PROJECTS = 'projects';
 const LS_FALLBACK_KEY = 'gal_studio_projects_v1';
+const USE_SERVER_STORAGE = import.meta.env.VITE_SERVER_STORAGE === 'true';
+
+async function serverRequest(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(body?.error ?? `Uložení projektu se nezdařilo (${response.status}).`);
+  }
+  return response;
+}
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -26,6 +42,14 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 export async function loadAllProjects(): Promise<ProjectData[]> {
+  if (USE_SERVER_STORAGE) {
+    const response = await serverRequest('/api/projects', { cache: 'no-store' });
+    const projects = await response.json() as ProjectData[];
+    if (projects.length > 0) return projects;
+    const examples = createExampleProjects();
+    await Promise.all(examples.map(saveProject));
+    return examples.sort((a, b) => a.name.localeCompare(b.name));
+  }
   try {
     const db = await openDb();
     const items: ProjectData[] = await new Promise((resolve, reject) => {
@@ -73,6 +97,13 @@ export async function loadAllProjects(): Promise<ProjectData[]> {
 
 export async function saveProject(project: ProjectData): Promise<void> {
   const updated: ProjectData = { ...project, updatedAt: Date.now() };
+  if (USE_SERVER_STORAGE) {
+    await serverRequest(`/api/projects/${encodeURIComponent(updated.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(updated),
+    });
+    return;
+  }
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -94,6 +125,10 @@ export async function saveProject(project: ProjectData): Promise<void> {
 }
 
 export async function deleteProject(id: string): Promise<void> {
+  if (USE_SERVER_STORAGE) {
+    await serverRequest(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return;
+  }
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
