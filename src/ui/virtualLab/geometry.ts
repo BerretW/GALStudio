@@ -146,9 +146,12 @@ export function getPinPosition(
   if (comp.type === 'hex_generator' || comp.type === 'hex_display' || comp.type === 'binary_counter') {
     const startY = comp.y + 34;
     const stepY = 16;
+    const index = comp.type === 'hex_generator' && comp.props.reverseOutputs === true
+      ? clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH) - 1 - pin.index
+      : pin.index;
     return {
       x: pin.side === 'left' ? comp.x : comp.x + size.w,
-      y: startY + pin.index * stepY,
+      y: startY + index * stepY,
     };
   }
   if (comp.type === 'led_bar') {

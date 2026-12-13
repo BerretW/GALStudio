@@ -538,6 +538,14 @@ export function useSchematicActions({
   const handleUpdateComponent = useCallback(
     (id: string, patch: Partial<VirtualComponent>) => {
       if (!activeProject) return;
+      const current = activeProject.components.find((c) => c.id === id);
+      const nextProps = patch.props;
+      const visualOnly = current?.type === 'hex_generator' &&
+        Object.keys(patch).length === 1 &&
+        nextProps !== undefined &&
+        nextProps.reverseOutputs !== current.props.reverseOutputs &&
+        Object.keys({ ...current.props, ...nextProps })
+          .every((key) => key === 'reverseOutputs' || Object.is(current.props[key], nextProps[key]));
       pushUndoSnapshot(activeProject);
       const updated: ProjectData = {
         ...activeProject,
@@ -546,7 +554,7 @@ export function useSchematicActions({
         ),
       };
       commitActiveEdit(updated);
-      initSimulator(updated, activeCompiledModel);
+      if (!visualOnly) initSimulator(updated, activeCompiledModel);
     },
     [activeProject, activeCompiledModel, pushUndoSnapshot, commitActiveEdit, initSimulator]
   );

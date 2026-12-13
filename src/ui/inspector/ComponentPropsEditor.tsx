@@ -329,6 +329,14 @@ export function ComponentPropsEditor({
                   </div>
                 </label>
               </div>
+              <label className="flex items-center justify-between gap-2 text-slate-300">
+                <span>Obrátit pořadí výstupů (pouze vzhled)</span>
+                <input
+                  type="checkbox"
+                  checked={selectedComponent.props.reverseOutputs === true}
+                  onChange={(e) => updateProp('reverseOutputs', e.target.checked)}
+                />
+              </label>
               <label className="block space-y-1">
                 <span className="text-slate-400">Sekvence (čárkou oddělené HEX)</span>
                 <input

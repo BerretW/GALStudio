@@ -1,9 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { createExampleProjects } from '../../core/project/examples';
 import { getComponentPins } from '../../core/sim/components';
 import { DigitalSimulationEngine } from '../../core/sim/engine';
 import type { VirtualComponent, Wire } from '../../core/types';
 import { ComponentPropsEditor } from '../inspector/ComponentPropsEditor';
+import { useSchematicActions } from '../hooks/useSchematicActions';
 import { getComponentSize, getPinPosition } from './geometry';
 import { PeripheralWidgets } from './PeripheralRenderers';
 
@@ -71,5 +73,69 @@ describe('24-bit HEX components', () => {
       );
       expect(html).toMatch(/max="24"[^>]*value="24"/);
     }
+  });
+
+  it('reverses output positions without changing pin identities or connected signals', () => {
+    for (const width of [1, 4, 24]) {
+      const normal = { ...generator, props: { width, valueHex: '1' } };
+      const reversed = { ...normal, props: { ...normal.props, reverseOutputs: true } };
+      const pins = getComponentPins(normal, 'GAL16V8D');
+      expect(getComponentPins(reversed, 'GAL16V8D')).toEqual(pins);
+      for (let i = 0; i < width; i++) {
+        expect(getPinPosition(reversed, pins[i], 'GAL16V8D'))
+          .toEqual(getPinPosition(normal, pins[width - 1 - i], 'GAL16V8D'));
+      }
+
+      const wires: Wire[] = [{
+        id: 'w', name: 'LOW_BIT',
+        from: { componentId: 'gen', pinId: 'B0' },
+        to: { componentId: 'display', pinId: 'D0' },
+      }];
+      const simulate = (component: VirtualComponent) => new DigitalSimulationEngine({
+        deviceId: 'GAL16V8D', compiledModel: null,
+        components: [component, display], wires, buses: [], mode: 'ideal',
+        referenceClockId: null, testSteps: [], assertions: [],
+      }).getSnapshot().pinStates;
+      expect(simulate(reversed)).toEqual(simulate(normal));
+      expect(simulate(reversed)['display:D0']).toBe('1');
+    }
+  });
+
+  it('shows the saved output order in the generator inspector', () => {
+    const renderInspector = (component: VirtualComponent) => renderToStaticMarkup(
+      <ComponentPropsEditor
+        selectedComponent={component} deviceId="GAL16V8D" onUpdateComponent={vi.fn()}
+      />
+    );
+    expect(renderInspector(generator)).toContain('Obrátit pořadí výstupů (pouze vzhled)</span><input type="checkbox"/>');
+    expect(renderInspector({ ...generator, props: { ...generator.props, reverseOutputs: true } }))
+      .toContain('Obrátit pořadí výstupů (pouze vzhled)</span><input type="checkbox" checked=""/>');
+  });
+
+  it('does not reset the simulator for an output-order change', () => {
+    const project = { ...createExampleProjects()[0], components: [generator] };
+    const initSimulator = vi.fn(async () => {});
+    const commitActiveEdit = vi.fn();
+    let updateComponent: ReturnType<typeof useSchematicActions>['handleUpdateComponent'] = () => {
+      throw new Error('Hook was not rendered');
+    };
+    function Harness() {
+      updateComponent = useSchematicActions({
+        activeProject: project, activeCompiledModel: null, selectedComponentIds: [],
+        setSelectedComponentIds: vi.fn(), pushUndoSnapshot: vi.fn(),
+        pushExplicitUndoSnapshot: vi.fn(), commitActiveEdit, updateProject: vi.fn(),
+        initSimulator, setSynthesisResult: vi.fn(), setComparisonReport: vi.fn(),
+        setCenterTab: vi.fn(), showToast: vi.fn(),
+      }).handleUpdateComponent;
+      return null;
+    }
+    renderToStaticMarkup(<Harness />);
+    updateComponent('gen', { props: { ...generator.props, reverseOutputs: true } });
+    expect(commitActiveEdit).toHaveBeenCalledOnce();
+    expect(commitActiveEdit.mock.calls[0][0].components[0].props.reverseOutputs).toBe(true);
+    expect(initSimulator).not.toHaveBeenCalled();
+
+    updateComponent('gen', { props: { ...generator.props, reverseOutputs: true, width: 4 } });
+    expect(initSimulator).toHaveBeenCalledOnce();
   });
 });
