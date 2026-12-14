@@ -168,7 +168,18 @@ export function PeripheralWidgets({
         (() => {
           const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
           const coarse = getHexCoarseStep(width);
-          const curHex = String(comp.props.valueHex ?? '0');
+          let outputValue = 0;
+          let outputKnown = true;
+          for (let bit = 0; bit < width; bit++) {
+            const value = snapshot?.pinStates[`${comp.id}:B${bit}`];
+            if (value === '1') outputValue += 2 ** bit;
+            else if (value !== '0') outputKnown = false;
+          }
+          const curHex = snapshot
+            ? outputKnown
+              ? outputValue.toString(16).toUpperCase().padStart(Math.ceil(width / 4), '0')
+              : 'X'
+            : String(comp.props.valueHex ?? '0');
           const handleStep = (e: React.MouseEvent, dir: 1 | -1) => {
             e.stopPropagation();
             onFocusCanvas();

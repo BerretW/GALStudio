@@ -154,9 +154,119 @@ describe('24-bit HEX components', () => {
     expect(html).toContain('value="0A"');
     expect(html).toContain('value="0B"');
     expect(html).toContain('Přidat řádek');
+    expect(html).toContain('Opakovat sekvenci (loop)');
   });
 
   it('holds each automatic HEX sequence row for its configured clock cycles', () => {
+    const clock: VirtualComponent = {
+      id: 'clock',
+      type: 'clock',
+      label: 'CLK',
+      x: 0,
+      y: 0,
+      props: { frequency: 1, unit: 'MHz', dutyCycle: 50, initialLevel: '0', enabled: true },
+    };
+    const sequenceGenerator: VirtualComponent = {
+      id: 'gen',
+      type: 'hex_generator',
+      label: 'HEX',
+      x: 0,
+      y: 0,
+      props: {
+        width: 8,
+        valueHex: '00',
+        autoSequence: true,
+        sequence: [
+          { hex: '12', clk: 2 },
+          { hex: '34', clk: 1 },
+        ],
+      },
+    };
+    const sequenceDisplay: VirtualComponent = {
+      id: 'sequence-display',
+      type: 'hex_display',
+      label: 'DISPLAY',
+      x: 200,
+      y: 0,
+      props: { width: 8 },
+    };
+    const engine = new DigitalSimulationEngine({
+      deviceId: 'GAL16V8D',
+      compiledModel: null,
+      components: [
+        clock,
+        { ...sequenceGenerator, props: { ...sequenceGenerator.props } },
+        sequenceDisplay,
+      ],
+      wires: Array.from({ length: 8 }, (_, bit) => ({
+        id: `sequence-wire-${bit}`,
+        name: `D${bit}`,
+        from: { componentId: 'gen', pinId: `B${bit}` },
+        to: { componentId: 'sequence-display', pinId: `D${bit}` },
+      })),
+      buses: [],
+      mode: 'ideal',
+      referenceClockId: 'clock',
+      testSteps: [],
+      assertions: [],
+    });
+    const renderSequenceOutput = () => renderToStaticMarkup(
+      <PeripheralWidgets
+        comp={sequenceGenerator}
+        size={getComponentSize(sequenceGenerator, 'GAL16V8D')}
+        snapshot={engine.getSnapshot()}
+        editingHexId={null}
+        hexDraft=""
+        setEditingHexId={vi.fn()}
+        setHexDraft={vi.fn()}
+        onFocusCanvas={vi.fn()}
+        onSelectWire={vi.fn()}
+        onSelectComponents={vi.fn()}
+        onToggleSwitch={vi.fn()}
+        onTriggerButton={vi.fn()}
+        onChangeHexValue={vi.fn()}
+      />
+    );
+    const renderExternalDisplay = () => renderToStaticMarkup(
+      <PeripheralWidgets
+        comp={sequenceDisplay}
+        size={getComponentSize(sequenceDisplay, 'GAL16V8D')}
+        snapshot={engine.getSnapshot()}
+        editingHexId={null}
+        hexDraft=""
+        setEditingHexId={vi.fn()}
+        setHexDraft={vi.fn()}
+        onFocusCanvas={vi.fn()}
+        onSelectWire={vi.fn()}
+        onSelectComponents={vi.fn()}
+        onToggleSwitch={vi.fn()}
+        onTriggerButton={vi.fn()}
+        onChangeHexValue={vi.fn()}
+      />
+    );
+
+    const outputHex = () => {
+      const { pinStates } = engine.getSnapshot();
+      const value = Array.from({ length: 8 }, (_, bit) =>
+        pinStates[`gen:B${bit}`] === '1' ? '1' : '0'
+      ).reverse().join('');
+      return Number.parseInt(value, 2).toString(16).toUpperCase().padStart(2, '0');
+    };
+
+    expect(outputHex()).toBe('12');
+    expect(renderSequenceOutput()).toContain('>12</text>');
+    expect(renderExternalDisplay()).toContain('>12</text>');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('12');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('34');
+    expect(renderSequenceOutput()).toContain('>34</text>');
+    expect(renderExternalDisplay()).toContain('>34</text>');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('12');
+  });
+
+  it('holds the final sequence row when loop is disabled', () => {
     const engine = new DigitalSimulationEngine({
       deviceId: 'GAL16V8D',
       compiledModel: null,
@@ -179,8 +289,9 @@ describe('24-bit HEX components', () => {
             width: 8,
             valueHex: '00',
             autoSequence: true,
+            loop: false,
             sequence: [
-              { hex: '12', clk: 2 },
+              { hex: '12', clk: 1 },
               { hex: '34', clk: 1 },
             ],
           },
@@ -194,21 +305,12 @@ describe('24-bit HEX components', () => {
       assertions: [],
     });
 
-    const outputHex = () => {
-      const { pinStates } = engine.getSnapshot();
-      const value = Array.from({ length: 8 }, (_, bit) =>
-        pinStates[`gen:B${bit}`] === '1' ? '1' : '0'
-      ).reverse().join('');
-      return Number.parseInt(value, 2).toString(16).toUpperCase().padStart(2, '0');
-    };
-
-    expect(outputHex()).toBe('12');
-    engine.runCycles(1);
-    expect(outputHex()).toBe('12');
-    engine.runCycles(1);
-    expect(outputHex()).toBe('34');
-    engine.runCycles(1);
-    expect(outputHex()).toBe('12');
+    engine.runCycles(4);
+    const { pinStates } = engine.getSnapshot();
+    const output = Array.from({ length: 8 }, (_, bit) =>
+      pinStates[`gen:B${bit}`] === '1' ? '1' : '0'
+    ).reverse().join('');
+    expect(Number.parseInt(output, 2).toString(16).toUpperCase()).toBe('34');
   });
 
   it('does not reset the simulator for an output-order change', () => {

@@ -474,6 +474,14 @@ export function ComponentPropsEditor({
                   onChange={(e) => updateProp('autoSequence', e.target.checked)}
                 />
               </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300">
+                <span>Opakovat sekvenci (loop)</span>
+                <input
+                  type="checkbox"
+                  checked={selectedComponent.props.loop !== false}
+                  onChange={(e) => updateProp('loop', e.target.checked)}
+                />
+              </label>
             </>
           );
         })()}

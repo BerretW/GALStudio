@@ -96,6 +96,7 @@ export class DigitalSimulationEngine {
   // Hex generator sequence cursor
   private hexSeqCursor = new Map<string, number>();
   private hexSeqCyclesHeld = new Map<string, number>();
+  private hexSeqStopped = new Set<string>();
 
   // Waveform history: key -> LogicTransition[]
   private history = new Map<string, LogicTransition[]>();
@@ -174,6 +175,8 @@ export class DigitalSimulationEngine {
     this.ic161PrevClk.clear();
     this.ic573Latch.clear();
     this.hexSeqCursor.clear();
+    this.hexSeqCyclesHeld.clear();
+    this.hexSeqStopped.clear();
     this.history.clear();
     this.historyTruncated = false;
     this.violations = [];
@@ -601,12 +604,17 @@ export class DigitalSimulationEngine {
       if (comp.type !== 'hex_generator' || !comp.props.autoSequence) continue;
 
       const sequence = getHexSequenceSteps(comp.props.sequence);
-      if (sequence.length === 0) continue;
+      if (sequence.length === 0 || this.hexSeqStopped.has(comp.id)) continue;
 
       const cursor = this.hexSeqCursor.get(comp.id) ?? 0;
       const cyclesHeld = (this.hexSeqCyclesHeld.get(comp.id) ?? 0) + 1;
       if (cyclesHeld < sequence[cursor].clk) {
         this.hexSeqCyclesHeld.set(comp.id, cyclesHeld);
+        continue;
+      }
+
+      if (comp.props.loop === false && cursor === sequence.length - 1) {
+        this.hexSeqStopped.add(comp.id);
         continue;
       }
 
