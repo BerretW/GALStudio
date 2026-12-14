@@ -6,7 +6,11 @@ import { DigitalSimulationEngine } from '../../core/sim/engine';
 import type { VirtualComponent, Wire } from '../../core/types';
 import { ComponentPropsEditor } from '../inspector/ComponentPropsEditor';
 import { useSchematicActions } from '../hooks/useSchematicActions';
-import { getComponentSize, getPinPosition } from './geometry';
+import {
+  getComponentSize,
+  getOrientedPinSide,
+  getPinPosition,
+} from './geometry';
 import { PeripheralWidgets } from './PeripheralRenderers';
 
 describe('24-bit HEX components', () => {
@@ -75,6 +79,22 @@ describe('24-bit HEX components', () => {
     }
   });
 
+  it('rotates component bounds and pin locations in quarter turns', () => {
+    const component: VirtualComponent = {
+      id: 'switch',
+      type: 'switch',
+      label: 'SW',
+      x: 100,
+      y: 200,
+      props: { rotation: 90 },
+    };
+    const outputPin = getComponentPins(component, 'GAL16V8D')[0];
+
+    expect(getComponentSize(component, 'GAL16V8D')).toEqual({ w: 58, h: 148 });
+    expect(getPinPosition(component, outputPin, 'GAL16V8D')).toEqual({ x: 129, y: 348 });
+    expect(getOrientedPinSide(outputPin.side, 90)).toBe('bottom');
+  });
+
   it('reverses output positions without changing pin identities or connected signals', () => {
     for (const width of [1, 4, 24]) {
       const normal = { ...generator, props: { width, valueHex: '1' } };
@@ -110,6 +130,85 @@ describe('24-bit HEX components', () => {
     expect(renderInspector(generator)).toContain('Obrátit pořadí výstupů (pouze vzhled)</span><input type="checkbox"/>');
     expect(renderInspector({ ...generator, props: { ...generator.props, reverseOutputs: true } }))
       .toContain('Obrátit pořadí výstupů (pouze vzhled)</span><input type="checkbox" checked=""/>');
+    expect(renderInspector(generator)).toContain('<option value="90">90°</option>');
+  });
+
+  it('renders sequence values in an editable HEX/CLK table', () => {
+    const html = renderToStaticMarkup(
+      <ComponentPropsEditor
+        selectedComponent={{
+          ...generator,
+          props: {
+            ...generator.props,
+            sequence: ['0A', '0B'],
+          },
+        }}
+        deviceId="GAL16V8D"
+        onUpdateComponent={vi.fn()}
+      />
+    );
+
+    expect(html).toContain('<th class="w-[52%] px-2 py-1 font-medium">HEX</th>');
+    expect(html).toContain('<th class="w-[34%] px-2 py-1 font-medium">CLK</th>');
+    expect(html.match(/aria-label="CLK, řádek \d+"/g)).toHaveLength(2);
+    expect(html).toContain('value="0A"');
+    expect(html).toContain('value="0B"');
+    expect(html).toContain('Přidat řádek');
+  });
+
+  it('holds each automatic HEX sequence row for its configured clock cycles', () => {
+    const engine = new DigitalSimulationEngine({
+      deviceId: 'GAL16V8D',
+      compiledModel: null,
+      components: [
+        {
+          id: 'clock',
+          type: 'clock',
+          label: 'CLK',
+          x: 0,
+          y: 0,
+          props: { frequency: 1, unit: 'MHz', dutyCycle: 50, initialLevel: '0', enabled: true },
+        },
+        {
+          id: 'gen',
+          type: 'hex_generator',
+          label: 'HEX',
+          x: 0,
+          y: 0,
+          props: {
+            width: 8,
+            valueHex: '00',
+            autoSequence: true,
+            sequence: [
+              { hex: '12', clk: 2 },
+              { hex: '34', clk: 1 },
+            ],
+          },
+        },
+      ],
+      wires: [],
+      buses: [],
+      mode: 'ideal',
+      referenceClockId: 'clock',
+      testSteps: [],
+      assertions: [],
+    });
+
+    const outputHex = () => {
+      const { pinStates } = engine.getSnapshot();
+      const value = Array.from({ length: 8 }, (_, bit) =>
+        pinStates[`gen:B${bit}`] === '1' ? '1' : '0'
+      ).reverse().join('');
+      return Number.parseInt(value, 2).toString(16).toUpperCase().padStart(2, '0');
+    };
+
+    expect(outputHex()).toBe('12');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('12');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('34');
+    engine.runCycles(1);
+    expect(outputHex()).toBe('12');
   });
 
   it('does not reset the simulator for an output-order change', () => {
@@ -137,5 +236,34 @@ describe('24-bit HEX components', () => {
 
     updateComponent('gen', { props: { ...generator.props, reverseOutputs: true, width: 4 } });
     expect(initSimulator).toHaveBeenCalledOnce();
+  });
+
+  it('does not reset the simulator when rotating a component', () => {
+    const project = {
+      ...createExampleProjects()[0],
+      components: [{ ...generator, props: { ...generator.props, rotation: 0 } }],
+    };
+    const initSimulator = vi.fn(async () => {});
+    const commitActiveEdit = vi.fn();
+    let updateComponent: ReturnType<typeof useSchematicActions>['handleUpdateComponent'] = () => {
+      throw new Error('Hook was not rendered');
+    };
+    function Harness() {
+      updateComponent = useSchematicActions({
+        activeProject: project, activeCompiledModel: null, selectedComponentIds: [],
+        setSelectedComponentIds: vi.fn(), pushUndoSnapshot: vi.fn(),
+        pushExplicitUndoSnapshot: vi.fn(), commitActiveEdit, updateProject: vi.fn(),
+        initSimulator, setSynthesisResult: vi.fn(), setComparisonReport: vi.fn(),
+        setCenterTab: vi.fn(), showToast: vi.fn(),
+      }).handleUpdateComponent;
+      return null;
+    }
+
+    renderToStaticMarkup(<Harness />);
+    updateComponent('gen', { props: { ...generator.props, rotation: 90 } });
+
+    expect(commitActiveEdit).toHaveBeenCalledOnce();
+    expect(commitActiveEdit.mock.calls[0][0].components[0].props.rotation).toBe(90);
+    expect(initSimulator).not.toHaveBeenCalled();
   });
 });

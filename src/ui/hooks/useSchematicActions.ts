@@ -540,12 +540,16 @@ export function useSchematicActions({
       if (!activeProject) return;
       const current = activeProject.components.find((c) => c.id === id);
       const nextProps = patch.props;
-      const visualOnly = current?.type === 'hex_generator' &&
+      const visualOnly = current !== undefined &&
         Object.keys(patch).length === 1 &&
         nextProps !== undefined &&
-        nextProps.reverseOutputs !== current.props.reverseOutputs &&
-        Object.keys({ ...current.props, ...nextProps })
-          .every((key) => key === 'reverseOutputs' || Object.is(current.props[key], nextProps[key]));
+        ['rotation', ...(current.type === 'hex_generator' ? ['reverseOutputs'] : [])].some(
+          (visualProp) =>
+            nextProps[visualProp] !== current.props[visualProp] &&
+            Object.keys({ ...current.props, ...nextProps }).every(
+              (key) => key === visualProp || Object.is(current.props[key], nextProps[key])
+            )
+        );
       pushUndoSnapshot(activeProject);
       const updated: ProjectData = {
         ...activeProject,

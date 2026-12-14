@@ -7,7 +7,15 @@ import {
   stepHexValue,
 } from '../core/sim/components';
 import { isSynthesizableComponent } from '../core/synth/schematicSynth';
-import { GRID_SIZE, getComponentSize, getPinPosition, snap } from './virtualLab/geometry';
+import {
+  GRID_SIZE,
+  getComponentBaseSize,
+  getComponentRotation,
+  getComponentSize,
+  getOrientedPinSide,
+  getPinPosition,
+  snap,
+} from './virtualLab/geometry';
 import { WireLayer } from './virtualLab/WireLayer';
 import {
   ComponentPinsLayer,
@@ -191,7 +199,10 @@ export function VirtualLab({
       const pins = getComponentPins(comp, deviceId, compiledModel);
       for (const pin of pins) {
         const pos = getPinPosition(comp, pin, deviceId, compiledModel);
-        map.set(`${comp.id}:${pin.id}`, { ...pos, pin });
+        map.set(`${comp.id}:${pin.id}`, {
+          ...pos,
+          pin: { ...pin, side: getOrientedPinSide(pin.side, getComponentRotation(comp)) },
+        });
       }
     }
     return map;
@@ -664,7 +675,20 @@ export function VirtualLab({
           />
 
           {components.map((comp) => {
-            const size = getComponentSize(comp, deviceId, compiledModel);
+            const size = getComponentBaseSize(comp, deviceId, compiledModel);
+            const bounds = getComponentSize(comp, deviceId, compiledModel);
+            const rotation = getComponentRotation(comp);
+            const centerX = comp.x + bounds.w / 2;
+            const centerY = comp.y + bounds.h / 2;
+            const renderComp =
+              rotation === 0
+                ? comp
+                : {
+                    ...comp,
+                    x: centerX - size.w / 2,
+                    y: centerY - size.h / 2,
+                    props: { ...comp.props, rotation: 0 },
+                  };
             const pins = getComponentPins(comp, deviceId, compiledModel);
             const isSelected = selectedSet.has(comp.id);
             const isDipIc = comp.type === 'gal_chip' || comp.type === 'ic_74xx';
@@ -673,6 +697,12 @@ export function VirtualLab({
             return (
               <g
                 key={comp.id}
+                transform={rotation ? `rotate(${rotation} ${centerX} ${centerY})` : undefined}
+                style={
+                  rotation
+                    ? ({ '--component-counter-rotation': `${-rotation}deg` } as React.CSSProperties)
+                    : undefined
+                }
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   focusCanvas();
@@ -694,21 +724,21 @@ export function VirtualLab({
                     origY: comp.y,
                   });
                 }}
-                className="cursor-move"
+                className={`cursor-move${rotation ? ' component-rotated-text' : ''}`}
               >
                 {comp.type === 'gal_chip' ? (
                   <GalChipBody
-                    comp={comp}
+                    comp={renderComp}
                     size={size}
                     deviceId={deviceId}
                     compiledModel={compiledModel}
                     isSelected={isSelected}
                   />
                 ) : comp.type === 'ic_74xx' ? (
-                  <Ic74xxBody comp={comp} size={size} isSelected={isSelected} />
+                  <Ic74xxBody comp={renderComp} size={size} isSelected={isSelected} />
                 ) : isGate ? (
                   <LogicGateBody
-                    comp={comp}
+                    comp={renderComp}
                     size={size}
                     pins={pins}
                     deviceId={deviceId}
@@ -718,8 +748,8 @@ export function VirtualLab({
                 ) : (
                   <g>
                     <rect
-                      x={comp.x}
-                      y={comp.y}
+                      x={renderComp.x}
+                      y={renderComp.y}
                       width={size.w}
                       height={size.h}
                       rx={6}
@@ -728,8 +758,8 @@ export function VirtualLab({
                       strokeWidth={isSelected ? 2 : 1.2}
                     />
                     <text
-                      x={comp.x + 10}
-                      y={comp.y + 18}
+                      x={renderComp.x + 10}
+                      y={renderComp.y + 18}
                       fill="#94a3b8"
                       fontSize={11}
                       fontWeight={600}
@@ -740,7 +770,7 @@ export function VirtualLab({
                 )}
 
                 <PeripheralWidgets
-                  comp={comp}
+                  comp={renderComp}
                   size={size}
                   snapshot={snapshot}
                   editingHexId={editingHexId}
@@ -757,7 +787,7 @@ export function VirtualLab({
                 />
 
                 <ComponentPinsLayer
-                  comp={comp}
+                  comp={renderComp}
                   size={size}
                   pins={pins}
                   deviceId={deviceId}
@@ -766,7 +796,14 @@ export function VirtualLab({
                   wiringFrom={wiringFrom}
                   isDipIc={isDipIc}
                   isGate={isGate}
-                  onPinClick={handlePinClick}
+                  onPinClick={(_e, _comp, pin, pos) =>
+                    handlePinClick(
+                      _e,
+                      comp,
+                      pin,
+                      pinCoords.get(`${comp.id}:${pin.id}`) ?? pos
+                    )
+                  }
                 />
               </g>
             );

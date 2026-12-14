@@ -1,17 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { getComponentPins } from '../core/sim/components';
 import type { ProjectData } from '../core/types';
-import { buildOrthogonalPath, getComponentSize, getPinPosition } from './virtualLab/geometry';
+import {
+  buildOrthogonalPath,
+  getComponentBaseSize,
+  getComponentRotation,
+  getComponentSize,
+  getOrientedPinSide,
+  getPinPosition,
+} from './virtualLab/geometry';
 
 function SharedSchematic({ project }: { project: ProjectData }) {
   const layout = useMemo(() => {
     const pins = new Map<string, { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' }>();
     const nodes = project.components.map((component) => {
       const size = getComponentSize(component, project.deviceId);
+      const baseSize = getComponentBaseSize(component, project.deviceId);
+      const rotation = getComponentRotation(component);
       for (const pin of getComponentPins(component, project.deviceId)) {
-        pins.set(`${component.id}:${pin.id}`, { ...getPinPosition(component, pin, project.deviceId), side: pin.side });
+        pins.set(`${component.id}:${pin.id}`, {
+          ...getPinPosition(component, pin, project.deviceId),
+          side: getOrientedPinSide(pin.side, rotation),
+        });
       }
-      return { component, ...size };
+      return { component, ...size, baseSize, rotation };
     });
     const bounds = nodes.reduce((box, { component, w, h }) => ({
       left: Math.min(box.left, component.x - 30),
@@ -32,14 +44,52 @@ function SharedSchematic({ project }: { project: ProjectData }) {
           if (!from || !to) return null;
           return <path key={wire.id} d={buildOrthogonalPath(from.x, from.y, to.x, to.y, from.side, to.side)} fill="none" stroke="#38bdf8" strokeWidth="2"><title>{wire.name}</title></path>;
         })}
-        {layout.nodes.map(({ component, w, h }) => (
-          <g key={component.id}>
-            <title>{`${component.label} (${component.type})`}</title>
-            <rect x={component.x} y={component.y} width={w} height={h} rx="6" fill="#192235" stroke="#64748b" strokeWidth="2" />
-            <text x={component.x + 8} y={component.y + 20} fill="#e2e8f0" fontSize="12">{component.label.slice(0, 25)}</text>
-            <text x={component.x + 8} y={component.y + 36} fill="#94a3b8" fontSize="10">{component.type}</text>
-          </g>
-        ))}
+        {layout.nodes.map(({ component, w, h, baseSize, rotation }) => {
+          const centerX = component.x + w / 2;
+          const centerY = component.y + h / 2;
+          const x = centerX - baseSize.w / 2;
+          const y = centerY - baseSize.h / 2;
+          return (
+            <g
+              key={component.id}
+              transform={rotation ? `rotate(${rotation} ${centerX} ${centerY})` : undefined}
+              className={rotation ? 'component-rotated-text' : undefined}
+              style={
+                rotation
+                  ? ({ '--component-counter-rotation': `${-rotation}deg` } as CSSProperties)
+                  : undefined
+              }
+            >
+              <title>{`${component.label} (${component.type})`}</title>
+              <rect
+                x={x}
+                y={y}
+                width={baseSize.w}
+                height={baseSize.h}
+                rx="6"
+                fill="#192235"
+                stroke="#64748b"
+                strokeWidth="2"
+              />
+              <text
+                x={x + 8}
+                y={y + 20}
+                fill="#e2e8f0"
+                fontSize="12"
+              >
+                {component.label.slice(0, 25)}
+              </text>
+              <text
+                x={x + 8}
+                y={y + 36}
+                fill="#94a3b8"
+                fontSize="10"
+              >
+                {component.type}
+              </text>
+            </g>
+          );
+        })}
       </svg>
     </div>
   );

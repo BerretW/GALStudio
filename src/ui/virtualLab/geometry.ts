@@ -21,7 +21,22 @@ export function snap(val: number): number {
   return Math.round(val / GRID_SIZE) * GRID_SIZE;
 }
 
-export function getComponentSize(
+export function getComponentRotation(comp: VirtualComponent): 0 | 90 | 180 | 270 {
+  const value = Number(comp.props.rotation);
+  const normalized = ((value % 360) + 360) % 360;
+  return normalized === 90 || normalized === 180 || normalized === 270 ? normalized : 0;
+}
+
+export function getOrientedPinSide(
+  side: ComponentPinDef['side'],
+  rotation: 0 | 90 | 180 | 270
+): ComponentPinDef['side'] {
+  const sides: ComponentPinDef['side'][] = ['left', 'top', 'right', 'bottom'];
+  const index = sides.indexOf(side);
+  return sides[(index + rotation / 90) % sides.length];
+}
+
+export function getComponentBaseSize(
   comp: VirtualComponent,
   deviceId: DeviceId,
   compiledModel?: CompiledGalModel | null
@@ -88,7 +103,53 @@ export function getComponentSize(
   }
 }
 
+export function getComponentSize(
+  comp: VirtualComponent,
+  deviceId: DeviceId,
+  compiledModel?: CompiledGalModel | null
+): { w: number; h: number } {
+  const size = getComponentBaseSize(comp, deviceId, compiledModel);
+  const rotation = getComponentRotation(comp);
+  return rotation === 90 || rotation === 270
+    ? { w: size.h, h: size.w }
+    : size;
+}
+
 export function getPinPosition(
+  comp: VirtualComponent,
+  pin: ComponentPinDef,
+  deviceId: DeviceId,
+  compiledModel?: CompiledGalModel | null
+): { x: number; y: number } {
+  const rotation = getComponentRotation(comp);
+  const size = getComponentBaseSize(comp, deviceId, compiledModel);
+  const orientedSize = getComponentSize(comp, deviceId, compiledModel);
+  const renderComp =
+    rotation === 0
+      ? comp
+      : {
+          ...comp,
+          x: comp.x + (orientedSize.w - size.w) / 2,
+          y: comp.y + (orientedSize.h - size.h) / 2,
+          props: { ...comp.props, rotation: 0 },
+        };
+  const pos = getUnrotatedPinPosition(renderComp, pin, deviceId, compiledModel);
+  if (rotation === 0) return pos;
+
+  const centerX = comp.x + orientedSize.w / 2;
+  const centerY = comp.y + orientedSize.h / 2;
+  const dx = pos.x - centerX;
+  const dy = pos.y - centerY;
+  if (rotation === 90) return { x: centerX - dy, y: centerY + dx };
+  if (rotation === 180) return { x: centerX - dx, y: centerY - dy };
+  if (rotation === 270) return { x: centerX + dy, y: centerY - dx };
+  return {
+    x: pos.x,
+    y: pos.y,
+  };
+}
+
+function getUnrotatedPinPosition(
   comp: VirtualComponent,
   pin: ComponentPinDef,
   deviceId: DeviceId,

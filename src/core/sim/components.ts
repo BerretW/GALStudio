@@ -9,6 +9,27 @@ import type {
 
 export const MAX_HEX_WIDTH = 24;
 
+export interface HexSequenceStep {
+  hex: string;
+  clk: number;
+}
+
+export function getHexSequenceSteps(sequence: unknown): HexSequenceStep[] {
+  if (!Array.isArray(sequence)) return [];
+
+  return sequence.map((entry) => {
+    if (typeof entry === 'string') return { hex: entry, clk: 1 };
+    if (typeof entry !== 'object' || entry === null) return { hex: '', clk: 1 };
+
+    const step = entry as { hex?: unknown; clk?: unknown };
+    const cycles = Number(step.clk);
+    return {
+      hex: typeof step.hex === 'string' ? step.hex : '',
+      clk: Number.isSafeInteger(cycles) && cycles > 0 ? cycles : 1,
+    };
+  });
+}
+
 export function getEffectiveGalConfig(
   comp: VirtualComponent,
   defaultDeviceId: DeviceId,

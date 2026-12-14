@@ -1,6 +1,13 @@
 import { getDeviceProfile } from '../devices/profiles';
 import { evaluateAssertionExpression, type EvalContext } from './assertions';
-import { clampWidth, getClockTimingPs, getDipSwitchConfig, getEffectiveGalConfig, MAX_HEX_WIDTH } from './components';
+import {
+  clampWidth,
+  getClockTimingPs,
+  getDipSwitchConfig,
+  getEffectiveGalConfig,
+  getHexSequenceSteps,
+  MAX_HEX_WIDTH,
+} from './components';
 import { evaluateCpldChip, resolveBuriedNodeLogicalValue } from './cpldEvaluator';
 import { evaluateGalChip } from './galEvaluator';
 import {
@@ -88,6 +95,7 @@ export class DigitalSimulationEngine {
 
   // Hex generator sequence cursor
   private hexSeqCursor = new Map<string, number>();
+  private hexSeqCyclesHeld = new Map<string, number>();
 
   // Waveform history: key -> LogicTransition[]
   private history = new Map<string, LogicTransition[]>();
@@ -217,13 +225,21 @@ export class DigitalSimulationEngine {
         }
         case 'hex_generator': {
           const width = clampWidth(Number(comp.props.width ?? 4), 1, MAX_HEX_WIDTH);
-          const hexStr = String(comp.props.valueHex ?? '0');
+          const sequence = getHexSequenceSteps(comp.props.sequence);
+          const hexStr =
+            comp.props.autoSequence && sequence.length > 0
+              ? sequence[0].hex || '0'
+              : String(comp.props.valueHex ?? '0');
+          if (comp.props.autoSequence && sequence.length > 0) {
+            comp.props.valueHex = hexStr;
+          }
           const num = parseInt(hexStr, 16) || 0;
           for (let b = 0; b < width; b++) {
             const bit: LogicValue = ((num >> b) & 1) === 1 ? '1' : '0';
             this.drivers.set(`${comp.id}:B${b}`, bit);
           }
           this.hexSeqCursor.set(comp.id, 0);
+          this.hexSeqCyclesHeld.set(comp.id, 0);
           break;
         }
         case 'binary_counter': {
@@ -582,17 +598,22 @@ export class DigitalSimulationEngine {
 
   private advanceClockTriggeredComponents(): void {
     for (const comp of this.components) {
-      if (
-        comp.type === 'hex_generator' &&
-        Array.isArray(comp.props.sequence) &&
-        comp.props.sequence.length > 0 &&
-        comp.props.autoSequence
-      ) {
-        const seq = comp.props.sequence as string[];
-        const cursor = ((this.hexSeqCursor.get(comp.id) ?? 0) + 1) % seq.length;
-        this.hexSeqCursor.set(comp.id, cursor);
-        this.setHexGeneratorValue(comp.id, seq[cursor]);
+      if (comp.type !== 'hex_generator' || !comp.props.autoSequence) continue;
+
+      const sequence = getHexSequenceSteps(comp.props.sequence);
+      if (sequence.length === 0) continue;
+
+      const cursor = this.hexSeqCursor.get(comp.id) ?? 0;
+      const cyclesHeld = (this.hexSeqCyclesHeld.get(comp.id) ?? 0) + 1;
+      if (cyclesHeld < sequence[cursor].clk) {
+        this.hexSeqCyclesHeld.set(comp.id, cyclesHeld);
+        continue;
       }
+
+      const nextCursor = (cursor + 1) % sequence.length;
+      this.hexSeqCursor.set(comp.id, nextCursor);
+      this.hexSeqCyclesHeld.set(comp.id, 0);
+      this.setHexGeneratorValue(comp.id, sequence[nextCursor].hex);
     }
   }
 

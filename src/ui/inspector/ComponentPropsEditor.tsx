@@ -1,15 +1,55 @@
+import { useEffect, useState } from 'react';
 import { getIc74xxProfile, IC_74XX_PROFILES } from '../../core/devices/ic74xx';
 import {
   clampWidth,
   getDipSwitchConfig,
   getHexCoarseStep,
+  getHexSequenceSteps,
   getLedBarConfig,
   getSevenSegmentConfig,
   MAX_HEX_WIDTH,
   stepHexValue,
 } from '../../core/sim/components';
+import { getComponentRotation } from '../virtualLab/geometry';
 import { GalChipInspector } from './GalChipInspector';
 import type { DeviceId, Ic74xxId, VirtualComponent } from '../../core/types';
+
+function SequenceCyclesInput({
+  value,
+  label,
+  onCommit,
+}: {
+  value: number;
+  label: string;
+  onCommit: (cycles: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => setDraft(String(value)), [value]);
+
+  const commit = () => {
+    const cycles = Number(draft);
+    if (Number.isSafeInteger(cycles) && cycles > 0) {
+      onCommit(cycles);
+      setDraft(String(cycles));
+    } else {
+      setDraft(String(value));
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={1}
+      step={1}
+      value={draft}
+      aria-label={label}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      className="w-full min-w-0 bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono focus-visible:outline focus-visible:outline-1 focus-visible:outline-sky-500"
+    />
+  );
+}
 
 interface ComponentPropsEditorProps {
   selectedComponent: VirtualComponent;
@@ -41,6 +81,20 @@ export function ComponentPropsEditor({
       <div className="text-[11px] font-mono text-sky-400">
         Součástka · {selectedComponent.type}
       </div>
+
+      <label className="block space-y-1">
+        <span className="text-slate-400">Otočení součástky</span>
+        <select
+          value={getComponentRotation(selectedComponent)}
+          onChange={(e) => updateProp('rotation', Number(e.target.value))}
+          className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
+        >
+          <option value={0}>0°</option>
+          <option value={90}>90°</option>
+          <option value={180}>180°</option>
+          <option value={270}>270°</option>
+        </select>
+      </label>
 
       <label className="block space-y-1">
         <span className="text-slate-400">Název / popisek</span>
@@ -263,6 +317,7 @@ export function ComponentPropsEditor({
           const width = clampWidth(Number(selectedComponent.props.width ?? 4), 1, MAX_HEX_WIDTH);
           const coarse = getHexCoarseStep(width);
           const curHex = String(selectedComponent.props.valueHex ?? '0');
+          const sequence = getHexSequenceSteps(selectedComponent.props.sequence);
           const applyHex = (nextHex: string) => {
             if (onChangeHexValue) {
               onChangeHexValue(selectedComponent.id, nextHex);
@@ -337,28 +392,80 @@ export function ComponentPropsEditor({
                   onChange={(e) => updateProp('reverseOutputs', e.target.checked)}
                 />
               </label>
-              <label className="block space-y-1">
-                <span className="text-slate-400">Sekvence (čárkou oddělené HEX)</span>
-                <input
-                  type="text"
-                  value={
-                    Array.isArray(selectedComponent.props.sequence)
-                      ? (selectedComponent.props.sequence as string[]).join(', ')
-                      : ''
-                  }
-                  onChange={(e) =>
-                    updateProp(
-                      'sequence',
-                      e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                    )
-                  }
-                  placeholder="0000, 4000, 8000, FFFF"
-                  className="w-full bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-slate-200 font-mono"
-                />
-              </label>
+              <div className="space-y-1">
+                <span className="text-slate-300">Sekvence výstupu</span>
+                <span className="block text-[11px] text-slate-500">
+                  Každá hodnota se drží po zadaný počet taktů.
+                </span>
+                <div className="overflow-hidden rounded border border-[#1e293b]">
+                  <table className="w-full table-fixed text-left">
+                    <thead className="bg-[#111722] text-[10px] text-slate-400">
+                      <tr>
+                        <th className="w-[52%] px-2 py-1 font-medium">HEX</th>
+                        <th className="w-[34%] px-2 py-1 font-medium">CLK</th>
+                        <th className="w-[14%] px-1 py-1" aria-label="Akce" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1e293b]">
+                      {sequence.map((step, index) => (
+                        <tr key={index}>
+                          <td className="p-1">
+                            <input
+                              type="text"
+                              value={step.hex}
+                              aria-label={`HEX, řádek ${index + 1}`}
+                              onChange={(e) => {
+                                const next = sequence.map((row, rowIndex) =>
+                                  rowIndex === index
+                                    ? { ...row, hex: e.target.value.toUpperCase() }
+                                    : row
+                                );
+                                updateProp('sequence', next);
+                              }}
+                              className="w-full min-w-0 bg-[#0b0e14] border border-[#1e293b] rounded px-2 py-1 text-emerald-400 font-mono focus-visible:outline focus-visible:outline-1 focus-visible:outline-sky-500"
+                            />
+                          </td>
+                          <td className="p-1">
+                            <SequenceCyclesInput
+                              value={step.clk}
+                              label={`CLK, řádek ${index + 1}`}
+                              onCommit={(clk) => {
+                                const next = sequence.map((row, rowIndex) =>
+                                  rowIndex === index ? { ...row, clk } : row
+                                );
+                                updateProp('sequence', next);
+                              }}
+                            />
+                          </td>
+                          <td className="p-1 text-center">
+                            <button
+                              type="button"
+                              aria-label={`Odebrat řádek ${index + 1}`}
+                              title="Odebrat řádek"
+                              onClick={() =>
+                                updateProp(
+                                  'sequence',
+                                  sequence.filter((_, rowIndex) => rowIndex !== index)
+                                )
+                              }
+                              className="rounded px-1 text-slate-500 hover:bg-[#1e293b] hover:text-rose-300 focus-visible:outline focus-visible:outline-1 focus-visible:outline-sky-500"
+                            >
+                              ×
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <button
+                    type="button"
+                    onClick={() => updateProp('sequence', [...sequence, { hex: '0', clk: 1 }])}
+                    className="w-full border-t border-[#1e293b] px-2 py-1.5 text-left text-[11px] text-sky-300 hover:bg-[#111722] focus-visible:outline focus-visible:outline-1 focus-visible:outline-sky-500"
+                  >
+                    + Přidat řádek
+                  </button>
+                </div>
+              </div>
               <label className="flex items-center justify-between gap-2 text-slate-300">
                 <span>Krokovat sekvenci s hodinami</span>
                 <input

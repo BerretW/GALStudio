@@ -26,6 +26,13 @@
   }
 }
 
+.component-rotated-text text,
+.component-rotated-text foreignObject {
+  transform: rotate(var(--component-counter-rotation));
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
 /* Custom crisp EDA scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
